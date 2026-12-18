@@ -7,7 +7,7 @@ pounds and Canadian dollars, a free-slot finder and reminders. It starts empty, 
 
 ### ▶ [Open the planner →](https://luke-zhang-cs-py.github.io/september-planner-public/)
 
-![The planner on a light warm-grey page: it opens on September 2026, then Today jumps to this month and a made-up student fortnight of lectures, labs, a study group and a five-a-side, each in its own colour. Friday's day view gets a 2 PM coffee, typed in and marked pink, which appears in the list and on the timeline; the term budget opens and a £24.99 textbook is logged, taking it from £500.00 to £475.01 with the Canadian-dollar cost beside it; then a to-do is ticked off](demo.gif)
+![The planner on a light warm-grey page, on this month with a made-up student fortnight of lectures, labs, a study group and a five-a-side, each in its own colour. Friday's day view gets a 2 PM coffee, typed in and marked pink, which appears in the list and on the timeline; the term budget opens and a £24.99 textbook is logged, taking it from £500.00 to £475.01 with the Canadian-dollar cost beside it; then a to-do is ticked off](demo.gif)
 
 *Above: the planner with a made-up fortnight, recorded by [`tools/record_demo.py`](tools/record_demo.py). The sample
 entries live only in the recording browser.*
