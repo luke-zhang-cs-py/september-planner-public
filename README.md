@@ -33,9 +33,9 @@ The look is a light warm-grey page (`#DFD9D8`) with deep wine controls (`#64242F
 Every shade made from them is set in OKLCH, the borders are the ink at a low alpha so they read the same on every
 surface, and the **9** event colours share one OKLCH lightness, so each holds **3:1** on the day boxes.
 
-[`tests/check_planner.py`](tests/check_planner.py) runs 9 checks in a real browser on every push. It checks that the
-page opens blank, that Today, adding an event and logging a purchase work, the contrast of every text and event
-colour, and that there are no console errors.
+[`tests/check_planner.py`](tests/check_planner.py) runs 10 checks in a real browser on every push. It checks that the
+page opens blank on this month, that Today, adding an event and logging a purchase work, the contrast of every text
+and event colour, the layout at mid widths, and that there are no console errors.
 
 ```
 pip install playwright && python -m playwright install chromium

@@ -67,14 +67,15 @@ def main():
         page.goto(PAGE.as_uri())
         page.wait_for_timeout(300)
 
-        blank = page.evaluate("""[document.getElementById('monthLabel').textContent.trim(), document.querySelectorAll('.chip').length,
-            document.querySelectorAll('#todoList li').length]""")
-        check("it opens on September 2026, blank: no events and no to-dos", blank == ["September 2026", 0, 0], blank)
-
-        page.click("#todayBtn")
         now = dt.date.today()
+        blank = page.evaluate("""[document.getElementById('monthLabel').textContent.trim(), (document.querySelector('.day.today .n') || {}).textContent,
+            document.querySelectorAll('.day.selected').length, document.querySelectorAll('.chip').length, document.querySelectorAll('#todoList li').length]""")
+        check("it opens on this month, today marked and nothing expanded, blank: no events and no to-dos",
+              blank == [now.strftime("%B %Y"), str(now.day), 0, 0, 0], blank)
+
+        page.click("#nextBtn"); page.click("#todayBtn")
         shown = page.evaluate("[document.getElementById('monthLabel').textContent.trim(), (document.querySelector('.day.today .n') || {}).textContent]")
-        check("Today goes to this month, with today marked", shown == [now.strftime("%B %Y"), str(now.day)], shown)
+        check("from next month, Today comes back to this month, with today marked", shown == [now.strftime("%B %Y"), str(now.day)], shown)
 
         page.fill("#evTime", "14:00"); page.fill("#evEnd", "15:00")
         page.fill("#evTitle", "Check event"); page.click("#evColors .c-pink"); page.click("#evSubmit")
@@ -101,6 +102,17 @@ def main():
         check("each of the 9 event colours holds 3:1 on the day boxes", len(c["marks"]) == 9 and not faint, faint)
 
         check("no errors in the console", not errors, errors[:3])
+
+        # between 900 and 1180px the sidebar spans the grades' row and the calendar's, and is the taller: its extra
+        # height must not open a gap between the two
+        gaps = []
+        for w in (1180, 1000, 901):
+            mid = browser.new_page(viewport={"width": w, "height": 900})
+            mid.goto(PAGE.as_uri()); mid.wait_for_timeout(150)
+            gaps.append(mid.evaluate("""Math.round(document.querySelector('.main').getBoundingClientRect().top
+                - document.querySelector('.gradeside').getBoundingClientRect().bottom)"""))
+            mid.close()
+        check("at 1180, 1000 and 901 px the calendar sits one 20px gap under the grades", gaps == [20, 20, 20], gaps)
         browser.close()
 
     failed = results.count(False)

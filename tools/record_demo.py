@@ -101,9 +101,8 @@ def record(page_url=PAGE, out=OUT, today=None):
                 page.evaluate("y => window.scrollTo({top: y, behavior: 'instant'})", start + (y - start) * e)
                 snap()
 
-        # The page opens on September, the month it was made for. The recording starts on this month, the sample
-        # fortnight on it: a page that shows this GIF in a row that opens restarts it, so its first frame is seen first.
-        page.click("#todayBtn"); page.wait_for_timeout(150)
+        # It opens on this month, the sample fortnight on it. Hold that first frame: a page that shows this GIF in a
+        # row that opens restarts it, so the first frame is what is seen first.
         point(*at); snap(1800)
         friday = (today - dt.timedelta(days=today.weekday()) + dt.timedelta(days=4)).day
         click(".day:not(.outside) >> text=/^%d$/" % friday, 500)
