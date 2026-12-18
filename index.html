@@ -9,29 +9,40 @@
 
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src https://calendar-software-9bb67-default-rtdb.firebaseio.com; base-uri 'none'; form-action 'none'">
 <style>
-  html{color-scheme:dark}
+  html{color-scheme:light}
   body{margin:0}
   [hidden]{display:none !important}
 
+  /* The wine palette on a light page. Three colours are used as given:
+     #DFD9D8 the ground, #64242F the strong controls, #B44446 the accent.
+     Every shade made from them is stepped in OKLCH at the palette's own
+     hue, so equal steps look equal. Borders are the ink at a low alpha
+     rather than a solid hex, so they read the same on the ground, the
+     cards and the day boxes. */
   :root{
-    --bg:#06090f;
-    --surface:#0c1119;
-    --surface-2:#111a25;
-    --border:#1c2836;
-    --border-strong:#2d4054;
-    --text:#dce6f0;
-    --text-dim:#8296ab;
-    --text-faint:#586a7c;
-    --accent:#22d3ee;
-    --accent-soft:#0a2430;
-    --on-accent:#04080d;
-    --meeting:#22d3ee;
-    --match:#5b8cf7;
-    --class:#34d399;
-    --personal:#fbbf24;
-    --event:#a78bfa;
-    --danger:#fb7185;
-    --past:#090d13;
+    --bg:#DFD9D8;
+    --surface:oklch(0.95 0.006 15);
+    --surface-2:oklch(0.98 0.004 15);
+    --past:oklch(0.915 0.008 15);
+    --border:rgb(43 20 24 / 0.14);
+    --border-strong:rgb(43 20 24 / 0.42);
+    --text:oklch(0.22 0.035 12);
+    --text-dim:oklch(0.38 0.04 12);
+    --text-faint:oklch(0.47 0.04 12);
+    --accent:#B44446;
+    --accent-ink:#64242F;
+    --accent-soft:oklch(0.9 0.045 20);
+    --on-accent:#FFFFFF;
+    --danger:oklch(0.42 0.14 20);
+    /* The event colours each keep their hue and share one lightness and
+       chroma, dark enough that a dot or a strip holds 3:1 on the light
+       day boxes. */
+    --ev-l:0.62; --ev-c:0.14;
+    --meeting:oklch(var(--ev-l) var(--ev-c) 215);
+    --match:oklch(var(--ev-l) var(--ev-c) 262);
+    --class:oklch(var(--ev-l) var(--ev-c) 160);
+    --personal:oklch(var(--ev-l) var(--ev-c) 80);
+    --event:oklch(var(--ev-l) var(--ev-c) 293);
     --mono:ui-monospace,"SF Mono","Cascadia Mono","Segoe UI Mono",Consolas,"Liberation Mono",monospace;
   }
 
@@ -55,10 +66,10 @@
   button{font:inherit;cursor:pointer;border:1px solid transparent;transition:color .12s,border-color .12s,background .12s}
   .ghost{background:transparent;border-color:var(--border);color:var(--text-dim);padding:5px 11px;min-width:32px;font-size:12.5px;margin-left:-1px}
   .ghost:hover{border-color:var(--border-strong);color:var(--text)}
-  .primary{background:var(--accent);color:var(--on-accent);border:none;padding:8px 14px;font-size:13px;font-weight:600}
+  .primary{background:var(--accent-ink);color:var(--surface-2);border:none;padding:8px 14px;font-size:13px;font-weight:600}
   .primary:hover{filter:brightness(1.12)}
   .quiet{background:transparent;border:1px solid var(--border-strong);color:var(--text-dim);padding:8px 12px;font-size:12.5px}
-  .quiet:hover{color:var(--accent);border-color:var(--accent)}
+  .quiet:hover{color:var(--accent-ink);border-color:var(--accent)}
   .linkbtn{background:none;border:none;color:var(--text-faint);padding:8px 0 0;font-size:12px;text-decoration:underline;text-underline-offset:3px}
   .linkbtn:hover{color:var(--text)}
 
@@ -86,9 +97,9 @@
   
   .cdoverlay{position:fixed;inset:0;z-index:40;display:flex;
     align-items:center;justify-content:center;padding:24px;
-    background:rgba(6,9,15,.82)}
+    background:rgb(43 20 24 / 0.5)}
   .cdpanel{background:var(--surface);border:1px solid var(--border-strong);
-    padding:18px 20px 16px;width:min(1000px,100%);max-height:88vh;
+    padding:18px 20px 16px;width:min(1000px,100%);max-height:88dvh;
     display:flex;flex-direction:column}
   .cdhead{display:flex;align-items:center;justify-content:space-between;
     gap:12px;margin-bottom:12px;flex:0 0 auto}
@@ -109,7 +120,7 @@
     text-overflow:ellipsis;white-space:nowrap}
   
   .cdbox.now{border-color:var(--accent);background:var(--accent-soft)}
-  .cdbox.now .n{color:var(--accent)}
+  .cdbox.now .n{color:var(--accent-ink)}   /* brick on the pale fill is under 4.5:1 */
   .cdbox.gone{opacity:.42}
   .cdbox.gone .n{color:var(--text-dim)}
   
@@ -144,7 +155,7 @@
   .dnum{font:12px var(--mono);color:var(--text-dim);display:flex;align-items:center}
   
   .day.today .dnum .n{
-    background:var(--accent);color:var(--on-accent);font-weight:700;
+    background:var(--accent-ink);color:var(--surface-2);font-weight:700;
     min-width:19px;height:18px;display:inline-flex;align-items:center;justify-content:center;padding:0 4px;
   }
   .chips{display:flex;flex-direction:column;gap:3px;min-width:0}
@@ -162,14 +173,16 @@
   .m-event{background:var(--event)}
   .m-task{background:var(--class)}   
   
-  .c-cyan{background:#22d3ee}   .c-blue{background:#5b8cf7}
-  .c-violet{background:#a78bfa} .c-green{background:#34d399}
-  .c-amber{background:#fbbf24}  .c-orange{background:#fb923c}
-  .c-pink{background:#f472b6}   .c-red{background:#fb7185}
-  .c-slate{background:#8296ab}
+  .c-cyan{background:var(--meeting)}  .c-blue{background:var(--match)}
+  .c-violet{background:var(--event)}  .c-green{background:var(--class)}
+  .c-amber{background:var(--personal)}
+  .c-orange{background:oklch(var(--ev-l) var(--ev-c) 52)}
+  .c-pink{background:oklch(var(--ev-l) var(--ev-c) 350)}
+  .c-red{background:oklch(var(--ev-l) var(--ev-c) 18)}
+  .c-slate{background:oklch(var(--ev-l) 0.04 250)}
 
   .swatches{display:flex;gap:6px;align-items:center}
-  .sw{width:18px;height:18px;padding:0;border:1px solid rgba(255,255,255,.14);cursor:pointer;flex:0 0 auto}
+  .sw{width:18px;height:18px;padding:0;border:1px solid rgb(100 36 47 / 0.3);cursor:pointer;flex:0 0 auto}
   .sw:hover{border-color:var(--text-dim)}
   .sw[aria-pressed="true"]{outline:1px solid var(--text);outline-offset:2px}
   .sw:focus-visible{outline:2px solid var(--text);outline-offset:2px}
@@ -217,7 +230,7 @@
   .ev .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
   .ev.editing{background:var(--accent-soft);box-shadow:inset 2px 0 0 var(--accent)}
   .edit{all:unset;cursor:pointer;color:var(--text-faint);font:10.5px var(--mono);padding:2px 4px;flex:0 0 auto}
-  .edit:hover{color:var(--accent)}
+  .edit:hover{color:var(--accent-ink)}
   .edit:focus-visible{outline:1px solid var(--accent)}
   
   .ev.done{opacity:.55}
@@ -288,9 +301,11 @@
   
   .budstrip{padding:0;overflow:hidden;border-left:3px solid var(--accent)}
   .budsum{display:flex;width:100%;align-items:center;gap:12px;
-          padding:11px 14px;background:rgba(77,163,255,.06);border:0;
+          padding:11px 14px;background:color-mix(in oklab,var(--accent) 8%,transparent);border:0;
           cursor:pointer;text-align:left;color:inherit;font:inherit}
-  .budsum:hover{background:rgba(77,163,255,.12)}
+  /* Tints are the accent mixed with transparent in OKLab: the same
+     perceptual space as OKLCH, with no hue for Chromium to drop. */
+  .budsum:hover{background:color-mix(in oklab,var(--accent) 16%,transparent)}
   .budsum:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
   .budsum .k{flex:0 0 auto;font-size:12px;font-weight:600;color:var(--text)}
   .budsum .money{flex:0 0 auto;font-size:19px;font-weight:700}
@@ -298,7 +313,7 @@
   .budsum .budbar{flex:1 1 60px;min-width:40px}
   .budsum .count{flex:0 0 auto;font-size:11px}
   
-  .budsum .chev{flex:0 0 auto;font:11px var(--mono);color:var(--accent);
+  .budsum .chev{flex:0 0 auto;font:11px var(--mono);color:var(--accent-ink);
                 border:1px solid var(--accent);padding:3px 8px;
                 white-space:nowrap}
   #budBody{padding:2px 14px 14px}
@@ -363,15 +378,15 @@
   .budchip{font:12px var(--mono);font-variant-numeric:tabular-nums;
            padding:4px 9px;border:1px solid var(--border);
            background:var(--surface);white-space:nowrap}
-  .budchip.over{border-color:#fb7185;color:#fb7185}
+  .budchip.over{border-color:var(--danger);color:var(--danger)}
   @media (max-width:640px){ .budchip{display:none} }
   
-  #notifyBtn[aria-pressed="true"]{color:var(--accent);font-weight:600;
+  #notifyBtn[aria-pressed="true"]{color:var(--accent-ink);font-weight:600;
       background:var(--accent-soft);border:1px solid var(--accent);
       padding:4px 10px;text-decoration:none}
   #notifyBtn[aria-pressed="true"]::before{content:"\25cf  ";font-size:10px}
-  #notifyBtn[aria-pressed="true"]:hover{color:var(--accent)}
-  #notifyMsg.live{color:var(--accent)}
+  #notifyBtn[aria-pressed="true"]:hover{color:var(--accent-ink)}
+  #notifyMsg.live{color:var(--accent-ink)}
 
   
   .gradeside{display:flex;flex-direction:column;gap:20px;
