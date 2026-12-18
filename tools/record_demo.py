@@ -32,7 +32,7 @@ def sample_week(today):
 
     def add(n, time, end, title, kind, colour):
         events.setdefault(day(n), []).append({"id": "%s-%s" % (day(n), time), "time": time, "end": end, "title": title,
-                                              "type": kind, "color": colour, "done": False})
+                                              "type": kind, "color": colour, "tz": "EST", "done": False})
     for week in (0, 7):
         add(week + 0, "10:00", "11:30", "Statistics lecture", "class", "green")
         add(week + 2, "10:00", "11:30", "Statistics lecture", "class", "green")
@@ -45,14 +45,16 @@ def sample_week(today):
     todos = [{"id": "t1", "text": "Problem set 6", "done": False},
              {"id": "t2", "text": "Email the TA about the lab", "done": False},
              {"id": "t3", "text": "Return library books", "done": True}]
-    return events, todos
+    # a countdown set ten days ago to a date eighteen days ahead
+    countdown = {"from": (today - dt.timedelta(days=10)).isoformat(), "to": (today + dt.timedelta(days=18)).isoformat()}
+    return events, todos, countdown
 
 
 def record(page_url=PAGE, out=OUT, today=None):
     today = today or dt.date.today()
-    events, todos = sample_week(today)
-    seed = ("localStorage.setItem('sept-planner.events.v1', %s);"
-            "localStorage.setItem('sept-planner.todos.v1', %s);") % (json.dumps(json.dumps(events)), json.dumps(json.dumps(todos)))
+    events, todos, countdown = sample_week(today)
+    seed = "".join("localStorage.setItem(%s, %s);" % (json.dumps(k), json.dumps(json.dumps(v))) for k, v in (
+        ("sept-planner.events.v1", events), ("sept-planner.todos.v1", todos), ("sept-planner.countdown.v1", countdown)))
     frames = []
     with sync_playwright() as p:
         browser = p.chromium.launch()
@@ -110,7 +112,6 @@ def record(page_url=PAGE, out=OUT, today=None):
         snap(900)
         # a new event: an afternoon coffee, in pink, between the lecture and the match
         page.fill("#evTime", "14:00"); page.fill("#evEnd", "15:00")
-        page.select_option("#evTz", "")          # like the sample entries: no zone (the menu starts on BST, even in winter)
         page.select_option("#evType", "personal")
         swatches = Image.open(io.BytesIO(page.locator("#evColors").screenshot())).convert("RGB")
         click("#evTitle", 200)

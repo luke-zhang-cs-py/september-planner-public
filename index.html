@@ -92,6 +92,12 @@
   .cdsub{margin:0;font:10.5px var(--mono);color:var(--text-faint)}
   .cdopen kbd{font:10px var(--mono);border:1px solid var(--border-strong);
     padding:1px 4px;color:var(--text-dim);text-decoration:none}
+  .cdform{margin:11px 0 0}
+  .cdform .row{gap:6px;flex-wrap:nowrap}
+  .cdform input[type=date]{font:13px var(--mono);flex:1 1 auto;min-width:0;padding:7px 9px;color:var(--text);
+    background:var(--surface-2);border:1px solid var(--border)}
+  .cdform input[type=date]:focus{outline:none;border-color:var(--accent)}
+  .cdform button{flex:0 0 auto}
 
   
   
@@ -576,9 +582,9 @@
                 <span class="dash">to</span>
                 <input type="time" id="evEnd" value="10:00" required aria-label="End time">
                 <select id="evTz" aria-label="Time zone">
-                  <option value="BST">BST</option>
+                  <option value="EST" selected>EST</option>
                   <option value="GMT">GMT</option>
-                  <option value="EST">EST</option>
+                  <option value="BST">BST</option>
                   <option value="">no zone</option>
                 </select>
               </div>
@@ -625,12 +631,18 @@
       <section class="card cdcard">
         <h2 class="cardtitle">Countdown</h2>
         <div class="cdrow">
-          <span class="bignum" id="cdNum">110</span>
-          <span class="cdlabel" id="cdLabel">days remaining</span>
+          <span class="bignum" id="cdNum">&ndash;</span>
+          <span class="cdlabel" id="cdLabel">no date set</span>
         </div>
         <div class="bar"><i id="cdBar" style="width:0%"></i></div>
-        <p class="cdsub" id="cdSub"></p>
-        <button class="linkbtn cdopen" id="cdOpen" type="button"
+        <p class="cdsub" id="cdSub">Pick a date to count down to.</p>
+        <form class="addform cdform" id="cdForm">
+          <div class="row">
+            <input type="date" id="cdTo" aria-label="Count down to">
+            <button class="quiet" type="submit" id="cdSet">Set</button>
+          </div>
+        </form>
+        <button class="linkbtn cdopen" id="cdOpen" type="button" hidden
                 aria-haspopup="dialog">All countdowns &nbsp;<kbd>C</kbd></button>
       </section>
 
@@ -730,8 +742,6 @@ window.PLANNER_DATA = {};
 
 
   
-  var CD_ANCHOR  = seed("CD_ANCHOR",  "2026-01-01");
-  var CD_START   = seed("CD_START",   100);
   var PLAN_START = seed("PLAN_START", 5);
   var PLAN_END   = seed("PLAN_END",   22);
   
@@ -792,10 +802,34 @@ window.PLANNER_DATA = {};
     var p = isoStr.split("-");
     return MSHORT[+p[1] - 1] + " " + (+p[2]) + ", " + p[0];
   }
-  function currentISO(){
-    var n = new Date();
-    return iso(n.getFullYear(), n.getMonth(), n.getDate());
+  // The planner keeps Eastern time (America/New_York), whatever zone the device is set to: what "today" is, the
+  // time now, and when an event marked EST starts. EST is its name all year: under daylight saving the times are
+  // still Boston's clock (EDT).
+  var EASTERN = new Intl.DateTimeFormat("en-US", { timeZone: "America/New_York", hourCycle: "h23",
+    year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  function eastern(ms){            // { iso, min }: the date and the minute of the day in Boston at moment ms
+    var o = {};
+    EASTERN.formatToParts(new Date(ms)).forEach(function(part){ o[part.type] = part.value; });
+    return { iso: o.year + "-" + o.month + "-" + o.day, min: (+o.hour % 24) * 60 + (+o.minute) };
   }
+  function easternMs(dateISO, mins){   // the moment Boston's clock reads mins past midnight on dateISO
+    var want = utc(dateISO) + mins * 60000, ms = want + 5 * 3600000;
+    for (var i = 0; i < 3; i++){       // the offset is -5h or -4h; two corrections find it
+      var at = eastern(ms), got = utc(at.iso) + at.min * 60000;
+      if (got === want) break;
+      ms += want - got;
+    }
+    return ms;
+  }
+  // GMT and BST are fixed offsets, in minutes ahead of UTC; anything else (EST, no zone) is Boston's clock.
+  function ukOffset(tz){ return tz === "GMT" ? 0 : tz === "BST" ? 60 : null; }
+  var HHMM = /^\d{1,2}:\d{2}$/;
+  function startMs(dateISO, mins, tz){
+    var off = ukOffset(tz);
+    return off === null ? easternMs(dateISO, mins) : utc(dateISO) + (mins - off) * 60000;
+  }
+  function currentISO(){ return eastern(Date.now()).iso; }
+  function nowMinutes(){ return eastern(Date.now()).min; }
   function fmtTime(hhmm, tz, tbc){
     var p = hhmm.split(":");
     var h = parseInt(p[0], 10), mn = p[1];
@@ -840,11 +874,6 @@ window.PLANNER_DATA = {};
   var COMPS    = seed("COMPS", {});
   var FIXTURES = seed("FIXTURES", []);
 
-  // British Summer Time ran to 25 Oct 2026 and resumes 28 Mar 2027.
-  function ukZone(dateISO){
-    return (dateISO >= "2026-10-25" && dateISO < "2027-03-28") ? "GMT" : "BST";
-  }
-
   function seedFixtures(){
     if (load(SEED_KEY, false)) return;          // already seeded once — never re-add
     FIXTURES.forEach(function(f){
@@ -868,7 +897,7 @@ window.PLANNER_DATA = {};
         end:   addMinutes(start, MATCH_MINUTES),   // every match is a two-hour block
         title: f.o + " (" + f.ha + ") · " + (f.n || COMPS[f.c]),
         type:  "match",
-        tz:    f.tz || ukZone(f.d),
+        tz:    f.tz || "EST",
         tbc:   !f.t,                            // provisional slot, not yet TV-selected
         comp:  f.c,
         ha:    f.ha,
@@ -931,7 +960,7 @@ window.PLANNER_DATA = {};
           end:   row[2],
           title: row[3] + " · " + row[4] + " — " + row[5],
           type:  "class",
-          tz:    ukZone(date),
+          tz:    "EST",
           color: MODULE_COLOUR[row[3]] || "cyan",
           module: row[3],
           room:  row[5],
@@ -1044,6 +1073,34 @@ window.PLANNER_DATA = {};
   retireEvents();
   migrateDurations();
 
+  // Once, now that the planner keeps Eastern time: every event from today on that is marked GMT or BST becomes the
+  // same moment on Boston's clock, marked EST, moving to the day before if that crosses midnight. Earlier events
+  // stay as they happened.
+  var EST_KEY = "sept-planner.est.v1", ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+  function toEastern(){
+    if (load(EST_KEY, false)) return;
+    var today = currentISO(), moved = [];
+    Object.keys(events).forEach(function(date){
+      if (date < today) return;
+      events[date] = events[date].filter(function(x){
+        if (ukOffset(x.tz) === null || !HHMM.test(x.time || "") || !ISO_DAY_RE.test(date)) return true;
+        moved.push({ x: x, at: eastern(startMs(date, toMin(x.time), x.tz)),
+                     long: x.end ? toMin(x.end) - toMin(x.time) : null });
+        return false;
+      });
+      if (!events[date].length) delete events[date];
+    });
+    moved.forEach(function(m){
+      m.x.time = fromMin(m.at.min);
+      if (m.long !== null) m.x.end = fromMin(m.at.min + m.long);   // cut at 23:59 if it would run past midnight
+      m.x.tz = "EST";
+      (events[m.at.iso] = events[m.at.iso] || []).push(m.x);
+    });
+    if (moved.length) save(EV_KEY, events);
+    save(EST_KEY, true);
+  }
+  toEastern();
+
   // Open on the current month with nothing expanded.
   var view = (function(){ var p = todayISO.split("-"); return { y: +p[0], m: +p[1] - 1 }; })();
   var selected = null;
@@ -1085,38 +1142,68 @@ window.PLANNER_DATA = {};
   }
 
   
-  function renderCountdown(){
-    var elapsed   = daysBetween(CD_ANCHOR, todayISO);
-    var remaining = CD_START - elapsed;
-    if (remaining > CD_START) remaining = CD_START;   // before the anchor day
-    if (remaining < 0) remaining = 0;                 // after it runs out
+  // The countdown: { from, to }, the day it was set and the day it counts to. None until the visitor sets one,
+  // and read at the door like everything else stored: anything malformed is no countdown.
+  var CD_KEY = "sept-planner.countdown.v1";
+  var ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
+  function loadCountdown(){
+    var c = load(CD_KEY, null);
+    return (c && ISO_DAY.test(c.from) && ISO_DAY.test(c.to) && c.from <= c.to) ? { from: c.from, to: c.to } : null;
+  }
+  var countdown = loadCountdown();
 
-    var pct = ((CD_START - remaining) / CD_START) * 100;
-    if (pct < 0) pct = 0;
-    if (pct > 100) pct = 100;
+  function renderCountdown(){
+    $("cdOpen").hidden = !countdown;
+    $("cdTo").min = todayISO;
+    if (!countdown){
+      $("cdNum").textContent = "\u2013";
+      $("cdLabel").textContent = "no date set";
+      $("cdBar").style.width = "0%";
+      $("cdSub").textContent = "Pick a date to count down to.";
+      return;
+    }
+    if (document.activeElement !== $("cdTo")) $("cdTo").value = countdown.to;
+    var total = daysBetween(countdown.from, countdown.to);
+    var remaining = Math.max(0, Math.min(total, daysBetween(todayISO, countdown.to)));
+    var pct = total ? ((total - remaining) / total) * 100 : 100;
 
     $("cdNum").textContent = remaining;
     $("cdLabel").textContent = remaining === 0 ? "target reached" :
                                remaining === 1 ? "day remaining" : "days remaining";
     $("cdBar").style.width = pct.toFixed(1) + "%";
-    $("cdSub").textContent = Math.max(0, Math.min(CD_START, elapsed)) + " of " + CD_START +
-                             " elapsed · ends " + pretty(addDays(CD_ANCHOR, CD_START));
+    $("cdSub").textContent = (total - remaining) + " of " + total + " elapsed · ends " + pretty(countdown.to);
   }
+
+  $("cdForm").addEventListener("submit", function(e){
+    e.preventDefault();
+    var to = $("cdTo").value;
+    if (!to){                                   // emptied: no countdown
+      countdown = null;
+      try{ localStorage.removeItem(CD_KEY); }catch(err){}
+    } else if (!ISO_DAY.test(to) || to < todayISO){
+      $("cdSub").textContent = "Pick a date from today on. Nothing was changed.";
+      return;
+    } else {
+      countdown = { from: todayISO, to: to };
+      save(CD_KEY, countdown);
+    }
+    renderCountdown();
+  });
 
   
 
   
   function countdownDays(){
     
-    var boxes = [], i;
-    for (i = 0; i <= CD_START; i++){
-      var date = addDays(CD_ANCHOR, i);
+    var boxes = [], i, total = daysBetween(countdown.from, countdown.to);
+    for (i = 0; i <= total; i++){
+      var date = addDays(countdown.from, i);
       var items = (events[date] || []).slice().sort(function(a, b){
         return a.time < b.time ? -1 : a.time > b.time ? 1 : 0;
       });
       boxes.push({
         date: date,
-        remaining: CD_START - i,          // what the sidebar reads that day
+        remaining: total - i,             // what the sidebar reads that day
         away: daysBetween(todayISO, date),
         items: items,
         tasks: dayTasks(date).length
@@ -1154,7 +1241,7 @@ window.PLANNER_DATA = {};
 
     $("cdOverlayNote").textContent =
       boxes.length + " boxes, one for each day of the countdown — " +
-      pretty(CD_ANCHOR) + " to " + pretty(addDays(CD_ANCHOR, CD_START)) +
+      pretty(countdown.from) + " to " + pretty(countdown.to) +
       ". The big number is what the sidebar reads that day, and each bar is " +
       "one event in its own colour. " + withSomething + " of the " +
       boxes.length + " have something in the diary; today is outlined.";
@@ -1176,6 +1263,7 @@ window.PLANNER_DATA = {};
   }
 
   function openCountdowns(){
+    if (!countdown) return;
     renderCountdownBoxes();
     $("cdOverlay").hidden = false;
     $("cdClose").focus();
@@ -1885,16 +1973,11 @@ window.PLANNER_DATA = {};
   function canNotify(){ return typeof Notification !== "undefined"; }
 
   
-  function localClock(date, e){
-    return !e.tz || e.tz === ukZone(date);
-  }
-
+  // The moment an event starts: its time on its own zone's clock (no zone is Boston's).
   function startsAt(date, e){
-    var p = (e.time || "").split(":");
-    if (p.length < 2) return null;
-    var d = new Date(+date.slice(0, 4), +date.slice(5, 7) - 1,
-                     +date.slice(8, 10), +p[0], +p[1], 0, 0);
-    return isNaN(d.getTime()) ? null : d.getTime();
+    if (!HHMM.test(e.time || "")) return null;
+    var at = startMs(date, toMin(e.time), e.tz);
+    return isNaN(at) ? null : at;
   }
 
   
@@ -1902,7 +1985,7 @@ window.PLANNER_DATA = {};
     var out = [];
     [currentISO(), addDays(currentISO(), 1)].forEach(function(date){
       (events[date] || []).forEach(function(e){
-        if (e.done || !localClock(date, e)) return;
+        if (e.done) return;
         var at = startsAt(date, e);
         if (at === null) return;
         var away = at - now;
@@ -1912,16 +1995,6 @@ window.PLANNER_DATA = {};
       });
     });
     return out;
-  }
-
-  function skippedCount(){
-    var n = 0;
-    [currentISO(), addDays(currentISO(), 1)].forEach(function(date){
-      (events[date] || []).forEach(function(e){
-        if (!e.done && !localClock(date, e)) n++;
-      });
-    });
-    return n;
   }
 
   
@@ -2007,22 +2080,18 @@ window.PLANNER_DATA = {};
     }
     note.classList.add("live");
 
-    var skipped = skippedCount();
     note.textContent =
       "Reminders are ON — you will be told "
       + LEAD_MINUTES + " minutes before each event. "
       + "Only while this tab is open: a file opened from disk cannot run in "
       + "the background, so closing it stops reminders. For one that arrives "
       + "with nothing open, export into Almanac, which emails "
-      + LEAD_MINUTES + " minutes ahead."
-      + (skipped ? " " + skipped + " event(s) in the next two days keep "
-                 + "another timezone's clock and are not announced, because "
-                 + "the stored time is not the local one." : "");
+      + LEAD_MINUTES + " minutes ahead.";
   }
 
   
   function startingWithin(minutes){
-    var now = Date.now(), out = [], skipped = 0;
+    var now = Date.now(), out = [];
     [currentISO(), addDays(currentISO(), 1)].forEach(function(date){
       (events[date] || []).forEach(function(e){
         if (e.done) return;
@@ -2030,15 +2099,10 @@ window.PLANNER_DATA = {};
         if (at === null) return;
         var away = at - now;
         if (away < 0 || away > minutes * 60000) return;
-        // The same rule dueSoon applies. `startsAt` reads the stored time as
-        // a local one, so an event carrying another zone's clock would be
-        // reported as starting at a time it does not start at.
-        if (!localClock(date, e)) { skipped++; return; }
         out.push({ date: date, e: e, away: away });
       });
     });
     out.sort(function(a, b){ return a.away - b.away; });
-    out.skipped = skipped;
     return out;
   }
 
@@ -2056,20 +2120,11 @@ window.PLANNER_DATA = {};
       subject = fmtTime(soon[0].e.time) + " " + soon[0].e.title
               + (soon.length > 1 ? " (+" + (soon.length - 1) + " more)" : "");
       lines = soon.map(function(item){
-        return fmtTime(item.e.time) + "  " + item.e.title
+        return fmtTime(item.e.time, item.e.tz) + "  " + item.e.title
              + "  — in " + Math.round(item.away / 60000) + " min";
       });
     }
 
-    // Said out loud rather than left out. An event kept in another
-    // timezone's clock cannot be placed on this one, and a reminder that
-    // silently omits something is worse than one that admits the gap.
-    if (soon.skipped) {
-      lines.push("");
-      lines.push("Also " + soon.skipped + (soon.skipped === 1 ? " event" : " events")
-               + " on another timezone's clock, not listed above. Open the "
-               + "day to see them.");
-    }
     return "mailto:" + encodeURIComponent(REMINDER_EMAIL)
          + "?subject=" + encodeURIComponent(subject)
          + "&body=" + encodeURIComponent(lines.join("\n"));
@@ -2420,8 +2475,7 @@ window.PLANNER_DATA = {};
     // which no slot start can be at or below.
     var earliest = -1;
     if (date === currentISO()){
-      var now = new Date();
-      earliest = now.getHours() * 60 + now.getMinutes();
+      earliest = nowMinutes();
     }
 
     var busy = dayEvents(date).filter(function(e){ return !e.tbc; })

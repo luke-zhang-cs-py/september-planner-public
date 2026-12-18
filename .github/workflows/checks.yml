@@ -16,7 +16,7 @@ jobs:
           python-version: "3.12"
       - run: pip install playwright
       - run: python -m playwright install --with-deps chromium
-      # Exits 1 on any failed check: blank on this month on opening, Today, adding an event, logging a purchase,
-      # contrast of every text and event colour, the layout at mid widths, no vh, no email address, no console errors.
+      # Exits 1 on any failed check: blank on Boston's today, Today, adding an event, logging a purchase, the Eastern clock,
+      # moving GMT/BST events to Eastern, reminders, the countdown, contrast, the layout at mid widths, no vh, no email, no errors.
       - name: Browser checks
         run: python tests/check_planner.py

@@ -2,12 +2,14 @@
 
     python tests/check_planner.py
 
-It opens index.html from disk, so it needs no server and no network. Exits 1 on any failed check.
+It opens index.html from disk, so it needs no server and no network. Each page opens at a fixed moment, its clock
+paused there, with the device set to a zone other than Boston's. Exits 1 on any failed check.
 """
-import datetime as dt
+import json
 import pathlib
 import re
 import sys
+import urllib.parse
 
 from playwright.sync_api import sync_playwright
 
@@ -52,39 +54,59 @@ CONTRAST = r"""
 """
 
 
+def open_page(browser, instant, zone, viewport=(1280, 900), store=None):
+    """A page at a fixed moment (the clock paused there), the device in zone, with localStorage seeded on the first
+    load only, so a reload finds what the page itself saved. Returns (context, page, errors)."""
+    ctx = browser.new_context(viewport={"width": viewport[0], "height": viewport[1]}, timezone_id=zone)
+    if store:
+        sets = "".join("localStorage.setItem(%s, %s);" % (json.dumps(k), json.dumps(json.dumps(v))) for k, v in store.items())
+        ctx.add_init_script("if (!sessionStorage.getItem('seeded')) { %s sessionStorage.setItem('seeded', '1'); }" % sets)
+    page = ctx.new_page()
+    errors = []
+    page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.clock.install(time=instant)
+    page.clock.pause_at(instant)
+    page.goto(PAGE.as_uri())
+    page.wait_for_timeout(100)
+    return ctx, page, errors
+
+
+def events_of(page):
+    return page.evaluate("JSON.parse(localStorage.getItem('sept-planner.events.v1') || '{}')")
+
+
+TODAY = "[document.getElementById('monthLabel').textContent.trim(), (document.querySelector('.day.today .n') || {}).textContent]"
+COUNTDOWN = "[cdNum.textContent, cdLabel.textContent, cdSub.textContent, cdBar.style.width, cdOpen.hidden]"
+
+
 def main():
     source = PAGE.read_text(encoding="utf-8")
     emails = re.findall(r"[\w.+-]+@[\w-]+\.[\w.-]+", source)
     check("the public copy carries no email address", not emails, emails[:3])
     check("no vh units (dvh, which Safari gets right)", not re.search(r"\d(?:\.\d+)?vh\b", source))
+    errors = []
 
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        page = browser.new_page(viewport={"width": 1280, "height": 900})
-        errors = []
-        page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
-        page.on("pageerror", lambda e: errors.append(str(e)))
-        page.goto(PAGE.as_uri())
-        page.wait_for_timeout(300)
-
-        now = dt.date.today()
+        # 03:30 UTC on 18 December: 22:30 on the 17th in Boston, already the 18th on a device in London
+        ctx, page, errs = open_page(browser, "2026-12-18T03:30:00Z", "Europe/London")
         blank = page.evaluate("""[document.getElementById('monthLabel').textContent.trim(), (document.querySelector('.day.today .n') || {}).textContent,
             document.querySelectorAll('.day.selected').length, document.querySelectorAll('.chip').length, document.querySelectorAll('#todoList li').length]""")
-        check("it opens on this month, today marked and nothing expanded, blank: no events and no to-dos",
-              blank == [now.strftime("%B %Y"), str(now.day), 0, 0, 0], blank)
+        check("it opens on Boston's today, 17 December (the device, in London, is on the 18th): today marked, nothing "
+              "expanded, blank", blank == ["December 2026", "17", 0, 0, 0], blank)
 
         page.click("#nextBtn"); page.click("#todayBtn")
-        shown = page.evaluate("[document.getElementById('monthLabel').textContent.trim(), (document.querySelector('.day.today .n') || {}).textContent]")
-        check("from next month, Today comes back to this month, with today marked", shown == [now.strftime("%B %Y"), str(now.day)], shown)
+        check("from next month, Today comes back to this month, with today marked", page.evaluate(TODAY) == ["December 2026", "17"], page.evaluate(TODAY))
 
         page.fill("#evTime", "14:00"); page.fill("#evEnd", "15:00")
         page.fill("#evTitle", "Check event"); page.click("#evColors .c-pink"); page.click("#evSubmit")
         page.wait_for_timeout(150)
         added = page.evaluate("""[[...document.querySelectorAll('#evList .name')].map(n => n.textContent),
             [...document.querySelectorAll('.day.today .chip .x')].map(x => x.textContent),
-            document.querySelectorAll('#hours .blk').length]""")
-        check("an event added in the day view shows in its list, on the month and on the timeline",
-              added[0] == ["Check event"] and added[1] == ["Check event"] and added[2] == 1, added)
+            document.querySelectorAll('#hours .blk').length, document.getElementById('evList').textContent]""")
+        check("an event added in the day view shows in its list, on the month and on the timeline, in EST by default",
+              added[:3] == [["Check event"], ["Check event"], 1] and "2:00 PM" in added[3] and "EST" in added[3], added)
 
         page.click(".budsum")
         before = page.text_content("#budLeft")
@@ -100,18 +122,79 @@ def main():
         check("every text colour holds 4.5:1 on every ground it sits on (%d pairs)" % len(c["text"]), not weak, weak)
         faint = [(k, r) for k, r in c["marks"] if not (r or 0) >= 3]
         check("each of the 9 event colours holds 3:1 on the day boxes", len(c["marks"]) == 9 and not faint, faint)
+        errors += errs; ctx.close()
 
-        check("no errors in the console", not errors, errors[:3])
+        # Tokyo's New Year's Day is still 31 December in Boston
+        ctx, page, errs = open_page(browser, "2027-01-01T04:30:00Z", "Asia/Tokyo")
+        check("on a device in Tokyo already in 2027, it is still 31 December 2026: Boston's date", page.evaluate(TODAY) == ["December 2026", "31"], page.evaluate(TODAY))
+        errors += errs; ctx.close()
+
+        # free slots from Boston's time now: 14:20 EST, hours 09:00-17:00 by the hour
+        ctx, page, errs = open_page(browser, "2026-12-17T19:20:00Z", "Asia/Tokyo")
+        slots = page.evaluate("[...document.querySelectorAll('#slotGrid .slot:not(.taken)')].map(s => s.textContent.trim().slice(0, 5))")
+        check("today's free slots start after 14:20 in Boston, whatever the device's time", slots == ["15:00", "16:00"], slots)
+        errors += errs; ctx.close()
+
+        # once: upcoming GMT and BST events become the same moments in Boston, marked EST; earlier ones stay
+        seeded = {"2026-12-01": [{"id": "past", "time": "10:00", "end": "11:00", "title": "Past", "type": "event", "tz": "BST", "done": False}],
+                  "2026-12-20": [{"id": "bst", "time": "14:00", "end": "15:00", "title": "Lunch", "type": "event", "tz": "BST", "done": False}],
+                  "2026-12-21": [{"id": "gmt", "time": "03:00", "end": "04:00", "title": "Early", "type": "event", "tz": "GMT", "done": False}],
+                  "2027-07-01": [{"id": "summer", "time": "14:00", "end": "15:00", "title": "Summer", "type": "event", "tz": "BST", "done": False}],
+                  "2026-12-22": [{"id": "odd", "time": "noon", "title": "Unreadable", "type": "event", "tz": "GMT", "done": False}]}
+        ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Asia/Tokyo", store={"sept-planner.events.v1": seeded})
+        ev = events_of(page)
+        flat = {x["id"]: [d, x.get("time"), x.get("end"), x.get("tz")] for d, xs in ev.items() for x in xs}
+        want = {"past": ["2026-12-01", "10:00", "11:00", "BST"],     # before today: as it happened
+                "bst": ["2026-12-20", "08:00", "09:00", "EST"],      # 14:00 BST is 13:00 UTC, 08:00 in Boston
+                "gmt": ["2026-12-20", "22:00", "23:00", "EST"],      # 03:00 GMT is 22:00 the evening before in Boston
+                "summer": ["2027-07-01", "09:00", "10:00", "EST"],   # 13:00 UTC is 09:00 under daylight saving
+                "odd": ["2026-12-22", "noon", None, "GMT"]}          # a time it can't read is left alone
+        page.reload(); page.wait_for_timeout(100)
+        check("upcoming GMT and BST events become the same moments in Boston, marked EST, once; earlier and unreadable ones stay",
+              flat == want and events_of(page) == ev, {k: (flat.get(k), want[k]) for k in want if flat.get(k) != want[k]} or "changed on reload")
+        errors += errs; ctx.close()
+
+        # the next-30-minutes email at 14:45 in Boston: an EST event at 15:00, and a GMT one at 20:10, which is 15:10
+        soon = {"2026-12-17": [{"id": "a", "time": "15:00", "end": "16:00", "title": "Seminar", "type": "class", "tz": "EST", "done": False},
+                               {"id": "b", "time": "20:10", "end": "21:00", "title": "Call home", "type": "personal", "tz": "GMT", "done": False},
+                               {"id": "c", "time": "16:00", "end": "17:00", "title": "Later", "type": "event", "tz": "EST", "done": False}]}
+        ctx, page, errs = open_page(browser, "2026-12-17T19:45:00Z", "Asia/Tokyo", store={"sept-planner.events.v1": soon, "sept-planner.est.v1": True})
+        page.hover("#emailBtn"); page.focus("#emailBtn")
+        mail = urllib.parse.unquote(page.get_attribute("#emailBtn", "href") or "")
+        check("reminders time each event on its own zone's clock: at 14:45 EST the next 30 minutes hold the 15:00 EST "
+              "seminar and the 20:10 GMT call, not the 16:00", "3:00 PM Seminar (+1 more)" in mail and "Call home" in mail and "Later" not in mail, mail[:200])
+        errors += errs; ctx.close()
+
+        # the countdown: none until set; days left to the date set; kept; cleared
+        ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London")
+        none = page.evaluate(COUNTDOWN)
+        page.keyboard.press("c")
+        check("the countdown starts with no date, and no All countdowns to open", none[:2] == ["–", "no date set"] and none[4] and page.evaluate("cdOverlay.hidden"), none)
+        page.fill("#cdTo", "2026-12-27"); page.click("#cdSet")
+        set_ = page.evaluate(COUNTDOWN)
+        page.clock.pause_at("2026-12-20T15:00:00Z"); page.reload(); page.wait_for_timeout(100)
+        later = page.evaluate(COUNTDOWN)
+        check("set to 27 December on the 17th it reads 10 days, 0 of 10 elapsed; three days on, after a reload, 7 and 3 of 10",
+              set_[:4] == ["10", "days remaining", "0 of 10 elapsed · ends Dec 27, 2026", "0%"] and not set_[4]
+              and later[:4] == ["7", "days remaining", "3 of 10 elapsed · ends Dec 27, 2026", "30%"], (set_, later))
+        page.fill("#cdTo", ""); page.click("#cdSet")
+        check("emptying the date clears the countdown", page.evaluate("[cdLabel.textContent, localStorage.getItem('sept-planner.countdown.v1')]") == ["no date set", None])
+        errors += errs; ctx.close()
+
+        ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London", store={"sept-planner.countdown.v1": {"from": "2026-12-20", "to": "2026-12-10"}})
+        check("a stored countdown that ends before it starts reads as none", page.evaluate("cdLabel.textContent") == "no date set")
+        errors += errs; ctx.close()
+
+        check("no errors in the console, on any of those pages", not errors, errors[:3])
 
         # between 900 and 1180px the sidebar spans the grades' row and the calendar's, and is the taller: its extra
         # height must not open a gap between the two
         gaps = []
         for w in (1180, 1000, 901):
-            mid = browser.new_page(viewport={"width": w, "height": 900})
-            mid.goto(PAGE.as_uri()); mid.wait_for_timeout(150)
+            ctx, mid, _ = open_page(browser, "2026-12-17T15:00:00Z", "America/New_York", viewport=(w, 900))
             gaps.append(mid.evaluate("""Math.round(document.querySelector('.main').getBoundingClientRect().top
                 - document.querySelector('.gradeside').getBoundingClientRect().bottom)"""))
-            mid.close()
+            ctx.close()
         check("at 1180, 1000 and 901 px the calendar sits one 20px gap under the grades", gaps == [20, 20, 20], gaps)
         browser.close()
 
