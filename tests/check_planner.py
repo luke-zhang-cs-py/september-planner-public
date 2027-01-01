@@ -5,6 +5,7 @@
 It opens index.html from disk, so it needs no server and no network. Each page opens at a fixed moment, its clock
 paused there, with the device set to a zone other than Boston's. Exits 1 on any failed check.
 """
+import datetime as dt
 import json
 import pathlib
 import re
@@ -15,6 +16,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ROOT / "index.html"
+CLOCK_LEAD_IN = dt.timedelta(minutes=1)
 results = []
 
 
@@ -65,8 +67,12 @@ def open_page(browser, instant, zone, viewport=(1280, 900), store=None):
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.clock.install(time=instant)
-    page.clock.pause_at(instant)
+    # install() starts the clock running, so pausing at the very instant it was installed at races the real time in
+    # between ("Cannot fast-forward to the past"). Installed a minute early, it is paused at the moment itself,
+    # before the page loads and sets any timer.
+    at = dt.datetime.fromisoformat(instant)
+    page.clock.install(time=at - CLOCK_LEAD_IN)
+    page.clock.pause_at(at)
     page.goto(PAGE.as_uri())
     page.wait_for_timeout(100)
     return ctx, page, errors
