@@ -22,7 +22,8 @@ entries live only in the recording browser.*
   still there for an event on UK time, and its reminder comes at the right moment.
 - **Term budget.** Log what you spend in pounds, or the Canadian dollars a card actually charged. Totals show in both,
   at the ECB reference rate plus the card's 2.5% markup. The rates are editable, because the page fetches nothing.
-- **Free slots.** Today's open slots of a chosen length between two times, with clashes struck through.
+- **Free slots.** Open slots of a chosen length between two times, today's or the open day's, with clashes struck
+  through and kept in step as events change.
 - **Reminders.** A browser notification 30 minutes before an event, or an email covering the next 30 minutes, sent from
   your own mail client.
 - **Countdown.** Days left to a date you set, with a box for each day of it showing what's on.
@@ -38,11 +39,13 @@ The look is a light warm-grey page (`#DFD9D8`) with deep wine controls (`#64242F
 Every shade made from them is set in OKLCH, the borders are the ink at a low alpha so they read the same on every
 surface, and the **9** event colours share one OKLCH lightness, so each holds **3:1** on the day boxes.
 
-[`tests/check_planner.py`](tests/check_planner.py) runs 18 checks in a real browser on every push, each page at a
+[`tests/check_planner.py`](tests/check_planner.py) runs 28 checks in a real browser on every push, each page at a
 fixed moment with the device in a zone other than Boston's. They cover the page opening blank on Boston's today, Today,
 adding an event and logging a purchase, free slots and reminders on the right clock, moving GMT and BST events saved by
 an earlier version to Eastern, the countdown, the contrast of every text and event colour, the layout at mid widths,
-and no console errors.
+rows from storage or a backup read as data (never markup, and a malformed one left out), a fresh random id for each
+sync link (with every request answered locally), free slots kept in step with the events, the backup file, a
+reminder shown once, and no console errors.
 
 ```
 pip install playwright && python -m playwright install chromium

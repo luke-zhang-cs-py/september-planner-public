@@ -21,6 +21,8 @@ jobs:
       - run: pip install playwright
       - run: python -m playwright install --with-deps chromium
       # Exits 1 on any failed check: blank on Boston's today, Today, adding an event, logging a purchase, the Eastern clock,
-      # moving GMT/BST events to Eastern, reminders, the countdown, contrast, the layout at mid widths, no vh, no email, no errors.
+      # moving GMT/BST events to Eastern, reminders, the countdown, contrast, the layout at mid widths, no vh, no email, untrusted rows
+      # and backups, the sync link's id, free slots in step, the budget chip, no courses, the backup, reminders,
+      # no errors.
       - name: Browser checks
         run: python tests/check_planner.py
