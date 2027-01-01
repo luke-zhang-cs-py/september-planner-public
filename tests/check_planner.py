@@ -170,6 +170,13 @@ def check_budget_over(browser, errors):
     errors += errs; ctx.close()
 
 
+def check_no_courses(browser, errors):
+    ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London")
+    overall = page.text_content("#gOverall").strip()
+    check("with no courses, the grades card says so rather than 'every course withdrawn'", overall == "no courses", overall)
+    errors += errs; ctx.close()
+
+
 def check_sync_link(browser, errors):
     """The sync link is the only key to a synced planner, so its id comes from the browser's CSPRNG. Nothing leaves
     the machine: every request to the sync database is answered here."""
@@ -307,6 +314,7 @@ def main():
         check_sync_link(browser, errors)
         check_slots(browser, errors)
         check_budget_over(browser, errors)
+        check_no_courses(browser, errors)
 
         check("no errors in the console, on any of those pages", not errors, errors[:3])
 

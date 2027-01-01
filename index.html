@@ -2811,7 +2811,7 @@ window.PLANNER_DATA = {};
         bandFor(gradeStanding(grades[c.code]).mark).gpa));
     });
     if (!points.length){
-      $("gOverall").textContent = "every course withdrawn";
+      $("gOverall").textContent = GRADE_COURSES.length ? "every course withdrawn" : "no courses";
       return;
     }
     var total = 0;
