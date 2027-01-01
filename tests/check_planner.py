@@ -56,13 +56,16 @@ CONTRAST = r"""
 """
 
 
-def open_page(browser, instant, zone, viewport=(1280, 900), store=None):
+def open_page(browser, instant, zone, viewport=(1280, 900), store=None, init=None):
     """A page at a fixed moment (the clock paused there), the device in zone, with localStorage seeded on the first
-    load only, so a reload finds what the page itself saved. Returns (context, page, errors)."""
+    load only, so a reload finds what the page itself saved, and init run before the page's own script on every
+    load. Returns (context, page, errors)."""
     ctx = browser.new_context(viewport={"width": viewport[0], "height": viewport[1]}, timezone_id=zone)
     if store:
         sets = "".join("localStorage.setItem(%s, %s);" % (json.dumps(k), json.dumps(json.dumps(v))) for k, v in store.items())
         ctx.add_init_script("if (!sessionStorage.getItem('seeded')) { %s sessionStorage.setItem('seeded', '1'); }" % sets)
+    if init:
+        ctx.add_init_script(init)
     page = ctx.new_page()
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
@@ -167,6 +170,48 @@ def check_budget_over(browser, errors):
     left, chip = page.text_content("#budLeft"), page.text_content("#budChip")
     check("over budget, the top bar's chip says so once, as the budget card does",
           left == "£5.00 over" and chip.startswith("£5.00 over · CA$") and chip.count("over") == 1, (left, chip))
+    errors += errs; ctx.close()
+
+
+def check_export(browser, errors):
+    """A backup holds what the planner holds, in the shape Almanac reads, named for Boston's date."""
+    ev = {"id": "e", "time": "10:00", "end": "11:00", "title": "Lecture", "type": "class", "tz": "EST", "done": False}
+    store = {"sept-planner.events.v1": {"2026-12-18": [ev]}, "sept-planner.est.v1": True,
+             "sept-planner.todos.v1": [{"id": "t", "text": "Read", "done": True}],
+             "sept-planner.daytodos.v1": {"2026-12-18": [{"id": "d", "text": "Print notes", "done": False}]}}
+    ctx, page, errs = open_page(browser, "2026-12-18T03:30:00Z", "Europe/London", store=store)   # 22:30 on the 17th
+    with page.expect_download() as got:
+        page.click("#exportBtn")
+    backup = json.loads(pathlib.Path(got.value.path()).read_text(encoding="utf-8"))
+    want = {"app": "september-planner", "version": 1, "exportedAt": "2026-12-18T03:30:00.000Z", "reminderEmail": "",
+            "reminderLeadMinutes": 30, "events": store["sept-planner.events.v1"],
+            "dayTodos": store["sept-planner.daytodos.v1"], "todos": store["sept-planner.todos.v1"]}
+    check("Export backup writes every event and to-do, with the reminder settings, to planner-backup-<Boston's date>.json",
+          backup == want and list(backup) == list(want) and got.value.suggested_filename == "planner-backup-2026-12-17.json",
+          (got.value.suggested_filename, backup))
+    errors += errs; ctx.close()
+
+
+# A browser notification that only records itself, with permission already given
+NOTIFY = """window.__shown = [];
+window.Notification = function(title, opts){ window.__shown.push([title, opts.body]); };
+Notification.permission = "granted";
+Notification.requestPermission = function(){ return Promise.resolve("granted"); };"""
+
+
+def check_notifications(browser, errors):
+    """With reminders on, an event starting within 30 minutes is announced once, and not again after a reload."""
+    day = [{"id": "a", "time": "15:00", "end": "16:00", "title": "Seminar", "type": "class", "tz": "EST", "done": False},
+           {"id": "b", "time": "15:10", "end": "15:40", "title": "Crossed out", "type": "event", "tz": "EST", "done": True},
+           {"id": "c", "time": "15:20", "end": "16:00", "title": "Later", "type": "event", "tz": "EST", "done": False}]
+    store = {"sept-planner.events.v1": {"2026-12-17": day}, "sept-planner.est.v1": True, "sept-planner.notify.v1": {"on": True}}
+    ctx, page, errs = open_page(browser, "2026-12-17T19:45:00Z", "Asia/Tokyo", store=store, init=NOTIFY)   # 14:45 EST
+    first = page.evaluate("window.__shown")
+    page.reload(); page.wait_for_timeout(100)
+    again = page.evaluate("window.__shown")
+    check("with reminders on, the 15:00 seminar is announced at 14:45 (not the crossed-out one, nor the 15:20), and "
+          "not again after a reload", first == [["Seminar", "In 15 minutes · 3:00 PM – 4:00 PM EST"]] and again == [],
+          (first, again))
     errors += errs; ctx.close()
 
 
@@ -315,6 +360,8 @@ def main():
         check_slots(browser, errors)
         check_budget_over(browser, errors)
         check_no_courses(browser, errors)
+        check_export(browser, errors)
+        check_notifications(browser, errors)
 
         check("no errors in the console, on any of those pages", not errors, errors[:3])
 
