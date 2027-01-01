@@ -2393,7 +2393,7 @@ window.PLANNER_DATA = {};
       try {
         chipCad = " · " + cad(cadForPence(Math.abs(left), rates.cad, rates.gbp));
       } catch (err) { chipCad = ""; }
-      chip.textContent = (left < 0 ? "over " : "") + gbp(left) + chipCad;
+      chip.textContent = gbp(left) + chipCad;        // gbp() says "over" itself when it's negative
       chip.classList.toggle("over", left < 0);
     }
 

@@ -160,6 +160,16 @@ def check_slots(browser, errors):
     errors += errs; ctx.close()
 
 
+def check_budget_over(browser, errors):
+    budget = {"limitMinor": 1000, "rates": {"cad": "1.6064", "gbp": "0.85815", "on": "2026-09-11"},
+              "spends": [{"id": "s", "on": "2026-12-17", "loggedOn": "2026-12-17", "what": "Boots", "pence": 1500}]}
+    ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London", store={"sept-planner.budget.v1": budget})
+    left, chip = page.text_content("#budLeft"), page.text_content("#budChip")
+    check("over budget, the top bar's chip says so once, as the budget card does",
+          left == "£5.00 over" and chip.startswith("£5.00 over · CA$") and chip.count("over") == 1, (left, chip))
+    errors += errs; ctx.close()
+
+
 def check_sync_link(browser, errors):
     """The sync link is the only key to a synced planner, so its id comes from the browser's CSPRNG. Nothing leaves
     the machine: every request to the sync database is answered here."""
@@ -296,6 +306,7 @@ def main():
         check_import(browser, errors)
         check_sync_link(browser, errors)
         check_slots(browser, errors)
+        check_budget_over(browser, errors)
 
         check("no errors in the console, on any of those pages", not errors, errors[:3])
 
