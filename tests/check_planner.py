@@ -89,13 +89,18 @@ HOSTILE = 'x"><img src=x onerror="window.__pwned=1">'
 
 
 def check_untrusted(browser, errors):
-    """What comes from storage, a backup or a sync link is data, never markup."""
+    """What comes from storage, a backup or a sync link is data, never markup, and a malformed row is left out
+    rather than stopping the page from drawing."""
     day = [{"id": "ok", "time": "10:00", "end": "11:00", "title": "Kept", "type": "class", "tz": "EST", "done": False},
            {"id": "painted", "time": "12:00", "end": "13:00", "title": "Painted", "type": "event", "color": HOSTILE,
             "tz": "EST", "done": False},
-           {"id": "typed", "time": "13:00", "end": "14:00", "title": "Typed", "type": HOSTILE, "tz": "EST", "done": False}]
-    store = {"sept-planner.events.v1": {"2026-12-17": day}, "sept-planner.est.v1": True,
-             "sept-planner.countdown.v1": {"from": "2026-12-10", "to": "2026-12-24"}}
+           {"id": "typed", "time": "13:00", "end": "14:00", "title": "Typed", "type": HOSTILE, "tz": "EST", "done": False},
+           {"id": "no-time", "title": "No time", "type": "event"}, {"id": "odd-end", "time": "15:00", "end": 16},
+           None, "junk"]
+    store = {"sept-planner.events.v1": {"2026-12-17": day, "2026-12-18": "not a list"}, "sept-planner.est.v1": True,
+             "sept-planner.countdown.v1": {"from": "2026-12-10", "to": "2026-12-24"},
+             "sept-planner.todos.v1": [None, 5, {"id": "t", "text": "Kept to-do", "done": False}],
+             "sept-planner.daytodos.v1": {"2026-12-17": [None, {"id": "d", "text": "Kept day task", "done": False}]}}
     ctx, page, errs = open_page(browser, "2026-12-17T17:00:00Z", "Europe/London", store=store)
     page.click("#todayBtn")
     page.keyboard.press("c")                   # the countdown's boxes draw each event's colour too
@@ -103,6 +108,32 @@ def check_untrusted(browser, errors):
     ran = page.evaluate("[!!window.__pwned, document.querySelectorAll('img').length]")
     check("a colour or type that carries markup stays inside its class name: nothing injected, nothing run (the "
           "month, the day's list and timeline, the countdown's boxes)", ran == [False, 0], ran)
+    shown = page.evaluate("""[[...document.querySelectorAll('.day.today .chip .x')].map(x => x.textContent),
+        [...document.querySelectorAll('#todoList .txt')].map(x => x.textContent),
+        [...document.querySelectorAll('#dtList .txt')].map(x => x.textContent)]""")
+    check("malformed rows in storage are left out, not fatal: the day's good events, the to-do and the day's task "
+          "still show, with no error", shown == [["Kept", "Painted", "Typed"], ["Kept to-do"], ["Kept day task"]]
+          and not errs, (shown, errs[:2]))
+    errors += errs; ctx.close()
+
+
+def import_backup(page, backup):
+    """Imports backup through the page's own file picker, accepting its confirm."""
+    page.once("dialog", lambda d: d.accept())
+    page.set_input_files("#importFile", files=[{"name": "backup.json", "mimeType": "application/json",
+                                               "buffer": json.dumps(backup).encode()}])
+    page.wait_for_timeout(300)
+
+
+def check_import(browser, errors):
+    ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London")
+    import_backup(page, {"app": "september-planner", "version": 1, "exportedAt": 20261217,
+                         "events": {"2026-12-17": [{"id": "e", "time": "10:00", "end": "11:00", "title": "Imported event",
+                                                    "type": "class", "tz": "EST", "done": False}, None]},
+                         "todos": [{"id": "t", "text": "Imported to-do", "done": False}, "junk"]})
+    got = [page.text_content("#dataMsg"), page.evaluate("[...document.querySelectorAll('.day.today .chip .x')].map(x => x.textContent)")]
+    check("a backup with a malformed row and a numeric date imports its good rows and says how many",
+          got == ["Imported 2 items.", ["Imported event"]] and not errs, (got, errs[:2]))
     errors += errs; ctx.close()
 
 
@@ -212,6 +243,7 @@ def main():
         errors += errs; ctx.close()
 
         check_untrusted(browser, errors)
+        check_import(browser, errors)
 
         check("no errors in the console, on any of those pages", not errors, errors[:3])
 

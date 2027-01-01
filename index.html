@@ -770,11 +770,25 @@ window.PLANNER_DATA = {};
     if (key === EV_KEY || key === DT_KEY || key === TD_KEY) schedulePush();
   }
   function obj(v){ return (v && typeof v === "object" && !(v instanceof Array)) ? v : {}; }
+  // Rows from storage, a backup or a sync link are read at the door: an event needs its time as text (and its end,
+  // if it has one) to be drawn, and anything that isn't an object is left out, so one bad row can't stop the page.
+  function isEvent(x){
+    return !!x && typeof x === "object" && typeof x.time === "string" && (x.end == null || typeof x.end === "string");
+  }
+  function isTask(x){ return !!x && typeof x === "object"; }
+  function cleanList(v, keep){ return Array.isArray(v) ? v.filter(keep) : []; }
+  function cleanDays(v, keep){                 // { date: [row] }, keeping the days that still have a row
+    var out = {};
+    Object.keys(obj(v)).forEach(function(date){
+      var rows = cleanList(v[date], keep);
+      if (rows.length) out[date] = rows;
+    });
+    return out;
+  }
 
-  var events   = obj(load(EV_KEY, {}));   // { date: [{id,time,title,type,done}] }
-  var dayTodos = obj(load(DT_KEY, {}));   // { date: [{id,text,done}] }
-  var todos    = load(TD_KEY, []);        // [{id,text,done}] — the general side list
-  if (Object.prototype.toString.call(todos) !== "[object Array]") todos = [];
+  var events   = cleanDays(load(EV_KEY, {}), isEvent);   // { date: [{id,time,title,type,done}] }
+  var dayTodos = cleanDays(load(DT_KEY, {}), isTask);    // { date: [{id,text,done}] }
+  var todos    = cleanList(load(TD_KEY, []), isTask);    // [{id,text,done}] — the general side list
 
   var $ = function(id){ return document.getElementById(id); };
   var grid = $("grid");
@@ -1798,6 +1812,17 @@ window.PLANNER_DATA = {};
     }
   });
 
+  // Everything in the planner replaced by a backup's or a sync link's copy, read at the door like storage.
+  function replaceData(data){
+    events   = cleanDays(data.events, isEvent);
+    dayTodos = cleanDays(data.dayTodos, isTask);
+    todos    = cleanList(data.todos, isTask);
+    save(EV_KEY, events); save(DT_KEY, dayTodos); save(TD_KEY, todos);
+    selected = null;
+    renderAll();
+    renderTodos();
+  }
+
   $("importBtn").addEventListener("click", function(){ $("importFile").click(); });
 
   $("importFile").addEventListener("change", function(){
@@ -1824,15 +1849,9 @@ window.PLANNER_DATA = {};
         return;
       }
 
-      events   = obj(data.events);
-      dayTodos = obj(data.dayTodos);
-      todos    = (Object.prototype.toString.call(data.todos) === "[object Array]") ? data.todos : [];
-      save(EV_KEY, events); save(DT_KEY, dayTodos); save(TD_KEY, todos);
-
-      selected = null;
-      renderAll();
-      renderTodos();
-      msg("Imported " + countAll() + " items" + (data.exportedAt ? " from " + data.exportedAt.slice(0, 10) : "") + ".");
+      replaceData(data);
+      msg("Imported " + countAll() + " items" +
+          (typeof data.exportedAt === "string" ? " from " + data.exportedAt.slice(0, 10) : "") + ".");
     };
     reader.readAsText(file);
   });
@@ -1880,14 +1899,8 @@ window.PLANNER_DATA = {};
   function applyRemote(data){
     if (!data || typeof data !== "object") return;
     applyingRemote = true;
-    events   = obj(data.events);
-    dayTodos = obj(data.dayTodos);
-    todos    = (Object.prototype.toString.call(data.todos) === "[object Array]") ? data.todos : [];
-    save(EV_KEY, events); save(DT_KEY, dayTodos); save(TD_KEY, todos);
+    replaceData(data);
     save(SYNC_AT_KEY, data.updatedAt || Date.now());
-    selected = null;
-    renderAll();
-    renderTodos();
     applyingRemote = false;
   }
   function pullOnce(){
