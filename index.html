@@ -747,8 +747,6 @@ window.PLANNER_DATA = {};
   
 
   
-  var COUNTDOWN_DATES = seed("COUNTDOWN_DATES", []);
-
   var MONTHS  = ["January","February","March","April","May","June","July","August","September","October","November","December"];
   var MSHORT  = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   var DAYS    = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
@@ -1071,33 +1069,11 @@ window.PLANNER_DATA = {};
           x.end = addMinutes(x.time, MATCH_MINUTES);
           changed = true;
         }
-        if (x.id && x.id.indexOf("rec-mass-") === 0 && x.end === "10:30"){
-          x.end = "11:30";              // the mass runs two hours
-          changed = true;
-        }
       });
     });
     if (changed) save(EV_KEY, events);
   }
   
-  var RETIRED = [];
-  function retireEvents(){
-    var gone = 0;
-    RETIRED.forEach(function(r){
-      var day = events[r.d];
-      if (!day) return;
-      var keep = day.filter(function(e){
-        if (e.id !== r.id) return true;          
-        if (!("x" in r)) return false;           
-        return e.title !== r.x;                  
-      });
-      if (keep.length === day.length) return;
-      gone += day.length - keep.length;
-      if (keep.length) events[r.d] = keep; else delete events[r.d];
-    });
-    if (gone) save(EV_KEY, events);
-  }
-  retireEvents();
   migrateDurations();
 
   // Once, now that the planner keeps Eastern time: every event from today on that is marked GMT or BST becomes the
@@ -2285,7 +2261,6 @@ window.PLANNER_DATA = {};
   var BUDGET_KEY = "sept-planner.budget.v1";
   
   var DEFAULT_LIMIT_MINOR = 50000;
-  var OLD_LIMIT_MINOR = 100000;   // what it was, for the move below
 
   var budget = load(BUDGET_KEY, {
     limitMinor: DEFAULT_LIMIT_MINOR,
@@ -2294,14 +2269,6 @@ window.PLANNER_DATA = {};
   });
 
   
-  var BUDGET_MOVED_KEY = "sept-planner.budget.moved.v1";
-  if (!load(BUDGET_MOVED_KEY, false)){
-    if (budget.limitMinor === OLD_LIMIT_MINOR){
-      budget.limitMinor = DEFAULT_LIMIT_MINOR;
-      save(BUDGET_KEY, budget);
-    }
-    save(BUDGET_MOVED_KEY, true);
-  }
 
   function spentMinor(){
     return budget.spends.reduce(function(sum, s){ return sum + s.pence; }, 0);
