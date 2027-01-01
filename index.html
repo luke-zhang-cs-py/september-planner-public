@@ -2492,12 +2492,20 @@ window.PLANNER_DATA = {};
 
   
   var SLOT_KEY = "sept-planner.hours.v1";
-  var hours = load(SLOT_KEY, { from: "09:00", to: "17:00", minutes: 60 });
+  var DEFAULT_HOURS = { from: "09:00", to: "17:00", minutes: 60 };
+  // Hours the finder can use: two readable times, the second after the first, and a length in minutes. The time
+  // boxes can be emptied, so the form's values go through this as well as what was stored.
+  function usableHours(h){
+    return !!h && HHMM.test(h.from) && HHMM.test(h.to) && toMin(h.to) > toMin(h.from)
+        && typeof h.minutes === "number" && h.minutes > 0;
+  }
+  var hours = load(SLOT_KEY, null);
+  if (!usableHours(hours)) hours = DEFAULT_HOURS;
 
   function freeSlots(date, window){
     var start = toMin(window.from), end = toMin(window.to);
     var step = window.minutes;
-    if (!(step > 0) || start === null || end === null) return [];
+    if (!(step > 0) || isNaN(start) || isNaN(end)) return [];
 
     // Today has a past to exclude; every other day compares against -1,
     // which no slot start can be at or below.
@@ -2555,10 +2563,9 @@ window.PLANNER_DATA = {};
 
   $("slotForm").addEventListener("submit", function(ev){
     ev.preventDefault();
-    var from = $("slotFrom").value, to = $("slotTo").value;
-    if (toMin(from) === null || toMin(to) === null) return;
-    if (toMin(to) <= toMin(from)) return;       // the browser allows it; we do not
-    hours = { from: from, to: to, minutes: Number($("slotLen").value) };
+    var next = { from: $("slotFrom").value, to: $("slotTo").value, minutes: Number($("slotLen").value) };
+    if (!usableHours(next)) return;             // an emptied or backwards time: the browser allows it; we do not
+    hours = next;
     save(SLOT_KEY, hours);
     renderSlots();
   });

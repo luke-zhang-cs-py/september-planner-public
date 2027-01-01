@@ -154,6 +154,9 @@ def check_slots(browser, errors):
     check("the free slots are redrawn after an import, where a match with no end blocks 15:00 and 16:00 as on the "
           "timeline, and after an event is added", (after_import, after_add) == (["15:00", "16:00"], ["11:00", "15:00", "16:00"]),
           (after_import, after_add))
+    page.fill("#slotFrom", ""); page.click("#slotForm button[type=submit]")
+    kept = [page.evaluate("localStorage.getItem('sept-planner.hours.v1')"), page.text_content("#slotNote")]
+    check("Set hours with a time emptied changes nothing", kept[0] is None and "between 09:00 and 17:00" in kept[1], kept)
     errors += errs; ctx.close()
 
 
