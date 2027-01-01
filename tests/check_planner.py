@@ -137,6 +137,26 @@ def check_import(browser, errors):
     errors += errs; ctx.close()
 
 
+TAKEN = "[...document.querySelectorAll('#slotGrid .slot.taken')].map(s => s.textContent.trim())"
+
+
+def check_slots(browser, errors):
+    """Free slots are redrawn whenever the events change, and an event lasts as long as it does on the timeline."""
+    ctx, page, errs = open_page(browser, "2026-12-17T14:00:00Z", "Asia/Tokyo")      # 09:00 in Boston
+    import_backup(page, {"app": "september-planner", "version": 1, "exportedAt": "2026-12-17T14:00:00.000Z",
+                         "events": {"2026-12-17": [{"id": "m", "time": "15:00", "title": "Five-a-side", "type": "match",
+                                                    "tz": "EST", "done": False}]}})
+    after_import = page.evaluate(TAKEN)
+    page.click("#todayBtn")
+    page.fill("#evTime", "11:00"); page.fill("#evEnd", "12:00"); page.fill("#evTitle", "Seminar"); page.click("#evSubmit")
+    page.wait_for_timeout(100)
+    after_add = page.evaluate(TAKEN)
+    check("the free slots are redrawn after an import, where a match with no end blocks 15:00 and 16:00 as on the "
+          "timeline, and after an event is added", (after_import, after_add) == (["15:00", "16:00"], ["11:00", "15:00", "16:00"]),
+          (after_import, after_add))
+    errors += errs; ctx.close()
+
+
 def check_sync_link(browser, errors):
     """The sync link is the only key to a synced planner, so its id comes from the browser's CSPRNG. Nothing leaves
     the machine: every request to the sync database is answered here."""
@@ -272,6 +292,7 @@ def main():
         check_untrusted(browser, errors)
         check_import(browser, errors)
         check_sync_link(browser, errors)
+        check_slots(browser, errors)
 
         check("no errors in the console, on any of those pages", not errors, errors[:3])
 
