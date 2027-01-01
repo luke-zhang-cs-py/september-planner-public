@@ -802,14 +802,16 @@ window.PLANNER_DATA = {};
   }
   function uid(){ return Math.random().toString(36).slice(2) + Date.now().toString(36); }
 
+  var DAY_MS = 86400000;
+
   // UTC-based so DST shifts can never add or drop a day
   function utc(isoStr){
     var p = isoStr.split("-");
     return Date.UTC(+p[0], +p[1] - 1, +p[2]);
   }
-  function daysBetween(aISO, bISO){ return Math.round((utc(bISO) - utc(aISO)) / 86400000); }
+  function daysBetween(aISO, bISO){ return Math.round((utc(bISO) - utc(aISO)) / DAY_MS); }
   function addDays(isoStr, n){
-    var d = new Date(utc(isoStr) + n * 86400000);
+    var d = new Date(utc(isoStr) + n * DAY_MS);
     return iso(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   }
   function pretty(isoStr){
@@ -838,6 +840,7 @@ window.PLANNER_DATA = {};
   // GMT and BST are fixed offsets, in minutes ahead of UTC; anything else (EST, no zone) is Boston's clock.
   function ukOffset(tz){ return tz === "GMT" ? 0 : tz === "BST" ? 60 : null; }
   var HHMM = /^\d{1,2}:\d{2}$/;
+  var ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
   function startMs(dateISO, mins, tz){
     var off = ukOffset(tz);
     return off === null ? easternMs(dateISO, mins) : utc(dateISO) + (mins - off) * 60000;
@@ -866,6 +869,7 @@ window.PLANNER_DATA = {};
 
   
   var HOUR_PX = 42;             // one hour of the day = 42px of timeline
+  var MAX_CHIPS = 5;            // events a month cell lists before it counts the rest
   var MATCH_MINUTES = 120;      // every football match blocks out two hours
   var DEFAULT_MINUTES = 60;     // anything else defaults to one
   function toMin(hhmm){ var p = hhmm.split(":"); return (+p[0]) * 60 + (+p[1]); }
@@ -1099,14 +1103,14 @@ window.PLANNER_DATA = {};
   // Once, now that the planner keeps Eastern time: every event from today on that is marked GMT or BST becomes the
   // same moment on Boston's clock, marked EST, moving to the day before if that crosses midnight. Earlier events
   // stay as they happened.
-  var EST_KEY = "sept-planner.est.v1", ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+  var EST_KEY = "sept-planner.est.v1";
   function toEastern(){
     if (load(EST_KEY, false)) return;
     var today = currentISO(), moved = [];
     Object.keys(events).forEach(function(date){
       if (date < today) return;
       events[date] = events[date].filter(function(x){
-        if (ukOffset(x.tz) === null || !HHMM.test(x.time || "") || !ISO_DAY_RE.test(date)) return true;
+        if (ukOffset(x.tz) === null || !HHMM.test(x.time || "") || !ISO_DAY.test(date)) return true;
         moved.push({ x: x, at: eastern(startMs(date, toMin(x.time), x.tz)),
                      long: x.end ? toMin(x.end) - toMin(x.time) : null });
         return false;
@@ -1161,14 +1165,13 @@ window.PLANNER_DATA = {};
   }
   function dayTasks(date){
     var l = dayTodos[date];
-    return (Object.prototype.toString.call(l) === "[object Array]") ? l : [];
+    return Array.isArray(l) ? l : [];
   }
 
   
   // The countdown: { from, to }, the day it was set and the day it counts to. None until the visitor sets one,
   // and read at the door like everything else stored: anything malformed is no countdown.
   var CD_KEY = "sept-planner.countdown.v1";
-  var ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
   function loadCountdown(){
     var c = load(CD_KEY, null);
     return (c && ISO_DAY.test(c.from) && ISO_DAY.test(c.to) && c.from <= c.to) ? { from: c.from, to: c.to } : null;
@@ -1221,9 +1224,7 @@ window.PLANNER_DATA = {};
     var boxes = [], i, total = daysBetween(countdown.from, countdown.to);
     for (i = 0; i <= total; i++){
       var date = addDays(countdown.from, i);
-      var items = (events[date] || []).slice().sort(function(a, b){
-        return a.time < b.time ? -1 : a.time > b.time ? 1 : 0;
-      });
+      var items = dayEvents(date);
       boxes.push({
         date: date,
         remaining: total - i,             // what the sidebar reads that day
@@ -1789,8 +1790,9 @@ window.PLANNER_DATA = {};
     el.hidden = false;
   }
 
-  $("exportBtn").addEventListener("click", function(){
-    var payload = {
+  // What a backup holds; a sync push is the same with updatedAt.
+  function backup(){
+    return {
       app: "september-planner",
       version: 1,
       exportedAt: new Date().toISOString(),
@@ -1802,6 +1804,10 @@ window.PLANNER_DATA = {};
       reminderLeadMinutes: LEAD_MINUTES,
       events: events, dayTodos: dayTodos, todos: todos
     };
+  }
+
+  $("exportBtn").addEventListener("click", function(){
+    var payload = backup();
     try{
       var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       var url  = URL.createObjectURL(blob);
@@ -1866,6 +1872,7 @@ window.PLANNER_DATA = {};
   var SYNC_DB = "https://calendar-software-9bb67-default-rtdb.firebaseio.com";
   var SYNC_ID_KEY = "sept-planner.syncid.v1";
   var SYNC_AT_KEY = "sept-planner.syncat.v1";  // last remote updatedAt this browser has applied
+  var SYNC_PUSH_DELAY_MS = 1500;               // a burst of edits goes up as one push
 
   function urlSyncId(){
     var m = location.search.match(/[?&]sync=([A-Za-z0-9]+)/);
@@ -1889,17 +1896,14 @@ window.PLANNER_DATA = {};
   var pushTimer = null;
 
   function buildSyncPayload(){
-    return {
-      app: "september-planner", version: 1, exportedAt: new Date().toISOString(),
-      reminderEmail: REMINDER_EMAIL, reminderLeadMinutes: LEAD_MINUTES,
-      events: events, dayTodos: dayTodos, todos: todos,
-      updatedAt: Date.now()
-    };
+    var payload = backup();
+    payload.updatedAt = Date.now();
+    return payload;
   }
   function schedulePush(){
     if (!syncId || applyingRemote) return;
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(pushNow, 1500);
+    pushTimer = setTimeout(pushNow, SYNC_PUSH_DELAY_MS);
   }
   function pushNow(){
     if (!syncId) return;
@@ -1991,6 +1995,7 @@ window.PLANNER_DATA = {};
   
   var LEAD_MINUTES = 30;
   var TICK_MS      = 30000;
+  var NOTIFIED_KEEP_DAYS = 3;     // a shown reminder is remembered this long, then forgotten
 
   
   var REMINDER_EMAIL = "";
@@ -2009,26 +2014,15 @@ window.PLANNER_DATA = {};
   }
 
   
+  // Due a notification: starting within the lead time, and not announced yet.
   function dueSoon(now){
-    var out = [];
-    [currentISO(), addDays(currentISO(), 1)].forEach(function(date){
-      (events[date] || []).forEach(function(e){
-        if (e.done) return;
-        var at = startsAt(date, e);
-        if (at === null) return;
-        var away = at - now;
-        if (away >= 0 && away <= LEAD_MINUTES * 60000 && !notified[e.id]) {
-          out.push({ date: date, e: e, at: at, away: away });
-        }
-      });
-    });
-    return out;
+    return startingWithin(LEAD_MINUTES, now).filter(function(item){ return !notified[item.e.id]; });
   }
 
   
   function remember(id){
     notified[id] = Date.now();
-    var cutoff = Date.now() - 3 * 86400000;
+    var cutoff = Date.now() - NOTIFIED_KEEP_DAYS * DAY_MS;
     Object.keys(notified).forEach(function(k){
       if (notified[k] < cutoff) delete notified[k];
     });
@@ -2118,8 +2112,9 @@ window.PLANNER_DATA = {};
   }
 
   
-  function startingWithin(minutes){
-    var now = Date.now(), out = [];
+  // Today's and tomorrow's events (Boston's days) starting from now to `minutes` ahead, soonest first.
+  function startingWithin(minutes, now){
+    var out = [];
     [currentISO(), addDays(currentISO(), 1)].forEach(function(date){
       (events[date] || []).forEach(function(e){
         if (e.done) return;
@@ -2127,7 +2122,7 @@ window.PLANNER_DATA = {};
         if (at === null) return;
         var away = at - now;
         if (away < 0 || away > minutes * 60000) return;
-        out.push({ date: date, e: e, away: away });
+        out.push({ date: date, e: e, at: at, away: away });
       });
     });
     out.sort(function(a, b){ return a.away - b.away; });
@@ -2136,7 +2131,7 @@ window.PLANNER_DATA = {};
 
   
   function buildReminderMail(){
-    var soon = startingWithin(LEAD_MINUTES);
+    var soon = startingWithin(LEAD_MINUTES, Date.now());
     var subject, lines;
 
     if (!soon.length) {
@@ -2212,18 +2207,17 @@ window.PLANNER_DATA = {};
   checkReminders();
 
   // If the page is left open across midnight, roll the greying and the counter over.
+  var MIDNIGHT_CHECK_MS = 60000;
   setInterval(function(){
     var now = currentISO();
     if (now !== todayISO){ todayISO = now; renderAll(); }
-  }, 60000);
+  }, MIDNIGHT_CHECK_MS);
 
 
   
 
   
   
-  var MAX_CHIPS = 5;
-
   var CIBC_FEE_BP = 250;          // CIBC's published conversion markup
   var BASIS_POINTS = 10000n;
   var RATE_PLACES = 6;
@@ -2418,7 +2412,7 @@ window.PLANNER_DATA = {};
 
     
     var on = ($("budDate").value || "").trim() || currentISO();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(on)){
+    if (!ISO_DAY.test(on)){
       budMsg("That date is not readable. Use the picker.", true);
       return;
     }
@@ -2530,11 +2524,6 @@ window.PLANNER_DATA = {};
     return out;
   }
 
-  function hhmm(minutes){
-    return String(Math.floor(minutes / 60)).padStart(2, "0") + ":" +
-           String(minutes % 60).padStart(2, "0");
-  }
-
   function renderSlots(){
     var date = selected || currentISO();
     var slots = freeSlots(date, hours);
@@ -2544,7 +2533,7 @@ window.PLANNER_DATA = {};
     $("slotGrid").innerHTML = slots.map(function(s){
       return '<span class="slot' + (s.free ? "" : " taken") + '" title="' +
              (s.free ? "free" : "already booked") + '">' +
-             hhmm(s.start) + "</span>";
+             fromMin(s.start) + "</span>";
     }).join("") || '<span class="hint">Nothing fits those hours.</span>';
 
     $("slotNote").textContent =
@@ -2644,7 +2633,7 @@ window.PLANNER_DATA = {};
     if (Object.prototype.toString.call(raw) !== "[object Object]") return out;
     GRADE_COURSES.forEach(function(c){
       var list = raw[c.code];
-      if (Object.prototype.toString.call(list) !== "[object Array]") return;
+      if (!Array.isArray(list)) return;
       list.forEach(function(g){
         if (!g || typeof g.id !== "string" || typeof g.name !== "string") return;
         var mark = +g.mark;
@@ -2661,7 +2650,7 @@ window.PLANNER_DATA = {};
   
   function usableWithdrawn(raw){
     var out = [];
-    if (Object.prototype.toString.call(raw) !== "[object Array]") return out;
+    if (!Array.isArray(raw)) return out;
     var known = {};
     GRADE_COURSES.forEach(function(c){ known[c.code] = true; });
     raw.forEach(function(code){
