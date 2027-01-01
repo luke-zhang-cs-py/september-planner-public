@@ -84,6 +84,26 @@ def events_of(page):
 
 TODAY = "[document.getElementById('monthLabel').textContent.trim(), (document.querySelector('.day.today .n') || {}).textContent]"
 COUNTDOWN = "[cdNum.textContent, cdLabel.textContent, cdSub.textContent, cdBar.style.width, cdOpen.hidden]"
+# markup in a field that ends up in a class name; the page's CSP blocks the image, and the error runs the handler
+HOSTILE = 'x"><img src=x onerror="window.__pwned=1">'
+
+
+def check_untrusted(browser, errors):
+    """What comes from storage, a backup or a sync link is data, never markup."""
+    day = [{"id": "ok", "time": "10:00", "end": "11:00", "title": "Kept", "type": "class", "tz": "EST", "done": False},
+           {"id": "painted", "time": "12:00", "end": "13:00", "title": "Painted", "type": "event", "color": HOSTILE,
+            "tz": "EST", "done": False},
+           {"id": "typed", "time": "13:00", "end": "14:00", "title": "Typed", "type": HOSTILE, "tz": "EST", "done": False}]
+    store = {"sept-planner.events.v1": {"2026-12-17": day}, "sept-planner.est.v1": True,
+             "sept-planner.countdown.v1": {"from": "2026-12-10", "to": "2026-12-24"}}
+    ctx, page, errs = open_page(browser, "2026-12-17T17:00:00Z", "Europe/London", store=store)
+    page.click("#todayBtn")
+    page.keyboard.press("c")                   # the countdown's boxes draw each event's colour too
+    page.wait_for_timeout(150)
+    ran = page.evaluate("[!!window.__pwned, document.querySelectorAll('img').length]")
+    check("a colour or type that carries markup stays inside its class name: nothing injected, nothing run (the "
+          "month, the day's list and timeline, the countdown's boxes)", ran == [False, 0], ran)
+    errors += errs; ctx.close()
 
 
 def main():
@@ -190,6 +210,8 @@ def main():
         ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London", store={"sept-planner.countdown.v1": {"from": "2026-12-20", "to": "2026-12-10"}})
         check("a stored countdown that ends before it starts reads as none", page.evaluate("cdLabel.textContent") == "no date set")
         errors += errs; ctx.close()
+
+        check_untrusted(browser, errors)
 
         check("no errors in the console, on any of those pages", not errors, errors[:3])
 

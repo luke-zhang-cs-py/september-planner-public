@@ -839,8 +839,10 @@ window.PLANNER_DATA = {};
   }
 
   
+  // A class name, built from stored fields that a backup or a sync link can fill: anything but a word character or
+  // a hyphen is dropped (as in Almanac's planner), so it can't close the attribute and write markup.
   function colorKey(e){
-    return e.color ? "c-" + e.color : "m-" + e.type;
+    return (e.color ? "c-" + e.color : "m-" + e.type).replace(/[^\w-]/g, "");
   }
   function fmtHour(h){
     var ampm = h >= 12 ? "PM" : "AM";
