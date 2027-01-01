@@ -747,8 +747,6 @@ window.PLANNER_DATA = {};
   
 
   
-  var COUNTDOWN_DATES = seed("COUNTDOWN_DATES", []);
-
   var MONTHS  = ["January","February","March","April","May","June","July","August","September","October","November","December"];
   var MSHORT  = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
   var DAYS    = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"];
@@ -770,11 +768,25 @@ window.PLANNER_DATA = {};
     if (key === EV_KEY || key === DT_KEY || key === TD_KEY) schedulePush();
   }
   function obj(v){ return (v && typeof v === "object" && !(v instanceof Array)) ? v : {}; }
+  // Rows from storage, a backup or a sync link are read at the door: an event needs its time as text (and its end,
+  // if it has one) to be drawn, and anything that isn't an object is left out, so one bad row can't stop the page.
+  function isEvent(x){
+    return !!x && typeof x === "object" && typeof x.time === "string" && (x.end == null || typeof x.end === "string");
+  }
+  function isTask(x){ return !!x && typeof x === "object"; }
+  function cleanList(v, keep){ return Array.isArray(v) ? v.filter(keep) : []; }
+  function cleanDays(v, keep){                 // { date: [row] }, keeping the days that still have a row
+    var out = {};
+    Object.keys(obj(v)).forEach(function(date){
+      var rows = cleanList(v[date], keep);
+      if (rows.length) out[date] = rows;
+    });
+    return out;
+  }
 
-  var events   = obj(load(EV_KEY, {}));   // { date: [{id,time,title,type,done}] }
-  var dayTodos = obj(load(DT_KEY, {}));   // { date: [{id,text,done}] }
-  var todos    = load(TD_KEY, []);        // [{id,text,done}] — the general side list
-  if (Object.prototype.toString.call(todos) !== "[object Array]") todos = [];
+  var events   = cleanDays(load(EV_KEY, {}), isEvent);   // { date: [{id,time,title,type,done}] }
+  var dayTodos = cleanDays(load(DT_KEY, {}), isTask);    // { date: [{id,text,done}] }
+  var todos    = cleanList(load(TD_KEY, []), isTask);    // [{id,text,done}] — the general side list
 
   var $ = function(id){ return document.getElementById(id); };
   var grid = $("grid");
@@ -788,14 +800,16 @@ window.PLANNER_DATA = {};
   }
   function uid(){ return Math.random().toString(36).slice(2) + Date.now().toString(36); }
 
+  var DAY_MS = 86400000;
+
   // UTC-based so DST shifts can never add or drop a day
   function utc(isoStr){
     var p = isoStr.split("-");
     return Date.UTC(+p[0], +p[1] - 1, +p[2]);
   }
-  function daysBetween(aISO, bISO){ return Math.round((utc(bISO) - utc(aISO)) / 86400000); }
+  function daysBetween(aISO, bISO){ return Math.round((utc(bISO) - utc(aISO)) / DAY_MS); }
   function addDays(isoStr, n){
-    var d = new Date(utc(isoStr) + n * 86400000);
+    var d = new Date(utc(isoStr) + n * DAY_MS);
     return iso(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
   }
   function pretty(isoStr){
@@ -824,6 +838,7 @@ window.PLANNER_DATA = {};
   // GMT and BST are fixed offsets, in minutes ahead of UTC; anything else (EST, no zone) is Boston's clock.
   function ukOffset(tz){ return tz === "GMT" ? 0 : tz === "BST" ? 60 : null; }
   var HHMM = /^\d{1,2}:\d{2}$/;
+  var ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
   function startMs(dateISO, mins, tz){
     var off = ukOffset(tz);
     return off === null ? easternMs(dateISO, mins) : utc(dateISO) + (mins - off) * 60000;
@@ -839,8 +854,10 @@ window.PLANNER_DATA = {};
   }
 
   
+  // A class name, built from stored fields that a backup or a sync link can fill: anything but a word character or
+  // a hyphen is dropped (as in Almanac's planner), so it can't close the attribute and write markup.
   function colorKey(e){
-    return e.color ? "c-" + e.color : "m-" + e.type;
+    return (e.color ? "c-" + e.color : "m-" + e.type).replace(/[^\w-]/g, "");
   }
   function fmtHour(h){
     var ampm = h >= 12 ? "PM" : "AM";
@@ -850,6 +867,7 @@ window.PLANNER_DATA = {};
 
   
   var HOUR_PX = 42;             // one hour of the day = 42px of timeline
+  var MAX_CHIPS = 5;            // events a month cell lists before it counts the rest
   var MATCH_MINUTES = 120;      // every football match blocks out two hours
   var DEFAULT_MINUTES = 60;     // anything else defaults to one
   function toMin(hhmm){ var p = hhmm.split(":"); return (+p[0]) * 60 + (+p[1]); }
@@ -860,6 +878,13 @@ window.PLANNER_DATA = {};
   }
   function addMinutes(hhmm, n){ return fromMin(toMin(hhmm) + n); }
   function durationFor(type){ return type === "match" ? MATCH_MINUTES : DEFAULT_MINUTES; }
+  // [start, end) in minutes of the day. With no end, or one not after the start, an event lasts its type's usual
+  // length. The timeline and the free slots both read events this way.
+  function eventSpan(e){
+    var s = toMin(e.time), en = e.end ? toMin(e.end) : NaN;
+    if (!(en > s)) en = s + durationFor(e.type);
+    return [s, en];
+  }
 
   
   function fmtSpan(e){
@@ -1044,46 +1069,24 @@ window.PLANNER_DATA = {};
           x.end = addMinutes(x.time, MATCH_MINUTES);
           changed = true;
         }
-        if (x.id && x.id.indexOf("rec-mass-") === 0 && x.end === "10:30"){
-          x.end = "11:30";              // the mass runs two hours
-          changed = true;
-        }
       });
     });
     if (changed) save(EV_KEY, events);
   }
   
-  var RETIRED = [];
-  function retireEvents(){
-    var gone = 0;
-    RETIRED.forEach(function(r){
-      var day = events[r.d];
-      if (!day) return;
-      var keep = day.filter(function(e){
-        if (e.id !== r.id) return true;          
-        if (!("x" in r)) return false;           
-        return e.title !== r.x;                  
-      });
-      if (keep.length === day.length) return;
-      gone += day.length - keep.length;
-      if (keep.length) events[r.d] = keep; else delete events[r.d];
-    });
-    if (gone) save(EV_KEY, events);
-  }
-  retireEvents();
   migrateDurations();
 
   // Once, now that the planner keeps Eastern time: every event from today on that is marked GMT or BST becomes the
   // same moment on Boston's clock, marked EST, moving to the day before if that crosses midnight. Earlier events
   // stay as they happened.
-  var EST_KEY = "sept-planner.est.v1", ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+  var EST_KEY = "sept-planner.est.v1";
   function toEastern(){
     if (load(EST_KEY, false)) return;
     var today = currentISO(), moved = [];
     Object.keys(events).forEach(function(date){
       if (date < today) return;
       events[date] = events[date].filter(function(x){
-        if (ukOffset(x.tz) === null || !HHMM.test(x.time || "") || !ISO_DAY_RE.test(date)) return true;
+        if (ukOffset(x.tz) === null || !HHMM.test(x.time || "") || !ISO_DAY.test(date)) return true;
         moved.push({ x: x, at: eastern(startMs(date, toMin(x.time), x.tz)),
                      long: x.end ? toMin(x.end) - toMin(x.time) : null });
         return false;
@@ -1138,14 +1141,13 @@ window.PLANNER_DATA = {};
   }
   function dayTasks(date){
     var l = dayTodos[date];
-    return (Object.prototype.toString.call(l) === "[object Array]") ? l : [];
+    return Array.isArray(l) ? l : [];
   }
 
   
   // The countdown: { from, to }, the day it was set and the day it counts to. None until the visitor sets one,
   // and read at the door like everything else stored: anything malformed is no countdown.
   var CD_KEY = "sept-planner.countdown.v1";
-  var ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
   function loadCountdown(){
     var c = load(CD_KEY, null);
     return (c && ISO_DAY.test(c.from) && ISO_DAY.test(c.to) && c.from <= c.to) ? { from: c.from, to: c.to } : null;
@@ -1198,9 +1200,7 @@ window.PLANNER_DATA = {};
     var boxes = [], i, total = daysBetween(countdown.from, countdown.to);
     for (i = 0; i <= total; i++){
       var date = addDays(countdown.from, i);
-      var items = (events[date] || []).slice().sort(function(a, b){
-        return a.time < b.time ? -1 : a.time > b.time ? 1 : 0;
-      });
+      var items = dayEvents(date);
       boxes.push({
         date: date,
         remaining: total - i,             // what the sidebar reads that day
@@ -1363,9 +1363,7 @@ window.PLANNER_DATA = {};
     dayEvents(selected).forEach(function(e){
       if (e.tbc){ provisional++; return; }
 
-      var s  = toMin(e.time);
-      var en = e.end ? toMin(e.end) : s + durationFor(e.type);
-      if (en <= s) en = s + durationFor(e.type);
+      var span = eventSpan(e), s = span[0], en = span[1];
       if (en <= winStart || s >= winEnd){ outside++; return; }
 
       items.push({ e: e, s: Math.max(s, winStart), en: Math.min(en, winEnd) });
@@ -1485,6 +1483,7 @@ window.PLANNER_DATA = {};
 
   function renderDayView(){
     cancelEdit();                 // a change of day always drops out of edit mode
+    renderSlots();                // the free slots are the open day's, or today's with none open
     // Nothing clicked yet → the day view stays collapsed.
     if (!selected){ $("dayView").hidden = true; return; }
     $("dayView").hidden = false;
@@ -1649,12 +1648,18 @@ window.PLANNER_DATA = {};
       colorChosen = false;
       suggestColor();
     }
+    eventsChanged();
+    $("evTitle").focus();
+  });
+
+  // After any change to the open day's events: store them, and redraw everything that shows them.
+  function eventsChanged(){
     save(EV_KEY, events);
     renderEvents();
     renderHours();          // keep the daily schedule in step
     renderCalendar();
-    $("evTitle").focus();
-  });
+    renderSlots();
+  }
 
   $("evCancel").addEventListener("click", function(){ cancelEdit(); renderEvents(); });
 
@@ -1663,10 +1668,7 @@ window.PLANNER_DATA = {};
     var id = e.target.getAttribute && e.target.getAttribute("data-evtoggle");
     if (!id || !selected) return;
     (events[selected] || []).forEach(function(x){ if (x.id === id) x.done = e.target.checked; });
-    save(EV_KEY, events);
-    renderEvents();
-    renderHours();
-    renderCalendar();
+    eventsChanged();
   });
 
   $("evList").addEventListener("click", function(e){
@@ -1680,10 +1682,7 @@ window.PLANNER_DATA = {};
     if (id === editingId) cancelEdit();               // don't leave the form editing a deleted event
     events[selected] = (events[selected] || []).filter(function(x){ return x.id !== id; });
     if (!events[selected].length) delete events[selected];
-    save(EV_KEY, events);
-    renderEvents();
-    renderHours();
-    renderCalendar();
+    eventsChanged();
   });
 
   
@@ -1767,8 +1766,9 @@ window.PLANNER_DATA = {};
     el.hidden = false;
   }
 
-  $("exportBtn").addEventListener("click", function(){
-    var payload = {
+  // What a backup holds; a sync push is the same with updatedAt.
+  function backup(){
+    return {
       app: "september-planner",
       version: 1,
       exportedAt: new Date().toISOString(),
@@ -1780,6 +1780,10 @@ window.PLANNER_DATA = {};
       reminderLeadMinutes: LEAD_MINUTES,
       events: events, dayTodos: dayTodos, todos: todos
     };
+  }
+
+  $("exportBtn").addEventListener("click", function(){
+    var payload = backup();
     try{
       var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
       var url  = URL.createObjectURL(blob);
@@ -1795,6 +1799,17 @@ window.PLANNER_DATA = {};
       msg("Export failed: " + err.message, true);
     }
   });
+
+  // Everything in the planner replaced by a backup's or a sync link's copy, read at the door like storage.
+  function replaceData(data){
+    events   = cleanDays(data.events, isEvent);
+    dayTodos = cleanDays(data.dayTodos, isTask);
+    todos    = cleanList(data.todos, isTask);
+    save(EV_KEY, events); save(DT_KEY, dayTodos); save(TD_KEY, todos);
+    selected = null;
+    renderAll();
+    renderTodos();
+  }
 
   $("importBtn").addEventListener("click", function(){ $("importFile").click(); });
 
@@ -1822,15 +1837,9 @@ window.PLANNER_DATA = {};
         return;
       }
 
-      events   = obj(data.events);
-      dayTodos = obj(data.dayTodos);
-      todos    = (Object.prototype.toString.call(data.todos) === "[object Array]") ? data.todos : [];
-      save(EV_KEY, events); save(DT_KEY, dayTodos); save(TD_KEY, todos);
-
-      selected = null;
-      renderAll();
-      renderTodos();
-      msg("Imported " + countAll() + " items" + (data.exportedAt ? " from " + data.exportedAt.slice(0, 10) : "") + ".");
+      replaceData(data);
+      msg("Imported " + countAll() + " items" +
+          (typeof data.exportedAt === "string" ? " from " + data.exportedAt.slice(0, 10) : "") + ".");
     };
     reader.readAsText(file);
   });
@@ -1839,6 +1848,7 @@ window.PLANNER_DATA = {};
   var SYNC_DB = "https://calendar-software-9bb67-default-rtdb.firebaseio.com";
   var SYNC_ID_KEY = "sept-planner.syncid.v1";
   var SYNC_AT_KEY = "sept-planner.syncat.v1";  // last remote updatedAt this browser has applied
+  var SYNC_PUSH_DELAY_MS = 1500;               // a burst of edits goes up as one push
 
   function urlSyncId(){
     var m = location.search.match(/[?&]sync=([A-Za-z0-9]+)/);
@@ -1850,22 +1860,26 @@ window.PLANNER_DATA = {};
   function syncUrl(id){
     return location.origin + location.pathname + "?sync=" + id;
   }
+  // The id is the only key to a synced planner: whoever has the link reads and writes it. So it is 128 bits from the
+  // browser's CSPRNG, as hex, not uid(), which is Math.random and the clock.
+  function newSyncId(){
+    var bytes = crypto.getRandomValues(new Uint8Array(16)), id = "";
+    for (var i = 0; i < bytes.length; i++) id += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+    return id;
+  }
 
   var applyingRemote = false;   // true while writing remote data in, so save()'s hook can't loop
   var pushTimer = null;
 
   function buildSyncPayload(){
-    return {
-      app: "september-planner", version: 1, exportedAt: new Date().toISOString(),
-      reminderEmail: REMINDER_EMAIL, reminderLeadMinutes: LEAD_MINUTES,
-      events: events, dayTodos: dayTodos, todos: todos,
-      updatedAt: Date.now()
-    };
+    var payload = backup();
+    payload.updatedAt = Date.now();
+    return payload;
   }
   function schedulePush(){
     if (!syncId || applyingRemote) return;
     clearTimeout(pushTimer);
-    pushTimer = setTimeout(pushNow, 1500);
+    pushTimer = setTimeout(pushNow, SYNC_PUSH_DELAY_MS);
   }
   function pushNow(){
     if (!syncId) return;
@@ -1878,14 +1892,8 @@ window.PLANNER_DATA = {};
   function applyRemote(data){
     if (!data || typeof data !== "object") return;
     applyingRemote = true;
-    events   = obj(data.events);
-    dayTodos = obj(data.dayTodos);
-    todos    = (Object.prototype.toString.call(data.todos) === "[object Array]") ? data.todos : [];
-    save(EV_KEY, events); save(DT_KEY, dayTodos); save(TD_KEY, todos);
+    replaceData(data);
     save(SYNC_AT_KEY, data.updatedAt || Date.now());
-    selected = null;
-    renderAll();
-    renderTodos();
     applyingRemote = false;
   }
   function pullOnce(){
@@ -1935,7 +1943,7 @@ window.PLANNER_DATA = {};
     if (syncId && !window.confirm(
         "Start a new sync link? Devices still on the old one will stop " +
         "receiving updates until you open the new link on them too.")) return;
-    syncId = uid();
+    syncId = newSyncId();
     save(SYNC_ID_KEY, syncId);
     history.replaceState(null, "", syncUrl(syncId));
     refreshSyncUi();
@@ -1963,6 +1971,7 @@ window.PLANNER_DATA = {};
   
   var LEAD_MINUTES = 30;
   var TICK_MS      = 30000;
+  var NOTIFIED_KEEP_DAYS = 3;     // a shown reminder is remembered this long, then forgotten
 
   
   var REMINDER_EMAIL = "";
@@ -1981,26 +1990,15 @@ window.PLANNER_DATA = {};
   }
 
   
+  // Due a notification: starting within the lead time, and not announced yet.
   function dueSoon(now){
-    var out = [];
-    [currentISO(), addDays(currentISO(), 1)].forEach(function(date){
-      (events[date] || []).forEach(function(e){
-        if (e.done) return;
-        var at = startsAt(date, e);
-        if (at === null) return;
-        var away = at - now;
-        if (away >= 0 && away <= LEAD_MINUTES * 60000 && !notified[e.id]) {
-          out.push({ date: date, e: e, at: at, away: away });
-        }
-      });
-    });
-    return out;
+    return startingWithin(LEAD_MINUTES, now).filter(function(item){ return !notified[item.e.id]; });
   }
 
   
   function remember(id){
     notified[id] = Date.now();
-    var cutoff = Date.now() - 3 * 86400000;
+    var cutoff = Date.now() - NOTIFIED_KEEP_DAYS * DAY_MS;
     Object.keys(notified).forEach(function(k){
       if (notified[k] < cutoff) delete notified[k];
     });
@@ -2090,8 +2088,9 @@ window.PLANNER_DATA = {};
   }
 
   
-  function startingWithin(minutes){
-    var now = Date.now(), out = [];
+  // Today's and tomorrow's events (Boston's days) starting from now to `minutes` ahead, soonest first.
+  function startingWithin(minutes, now){
+    var out = [];
     [currentISO(), addDays(currentISO(), 1)].forEach(function(date){
       (events[date] || []).forEach(function(e){
         if (e.done) return;
@@ -2099,7 +2098,7 @@ window.PLANNER_DATA = {};
         if (at === null) return;
         var away = at - now;
         if (away < 0 || away > minutes * 60000) return;
-        out.push({ date: date, e: e, away: away });
+        out.push({ date: date, e: e, at: at, away: away });
       });
     });
     out.sort(function(a, b){ return a.away - b.away; });
@@ -2108,7 +2107,7 @@ window.PLANNER_DATA = {};
 
   
   function buildReminderMail(){
-    var soon = startingWithin(LEAD_MINUTES);
+    var soon = startingWithin(LEAD_MINUTES, Date.now());
     var subject, lines;
 
     if (!soon.length) {
@@ -2184,18 +2183,17 @@ window.PLANNER_DATA = {};
   checkReminders();
 
   // If the page is left open across midnight, roll the greying and the counter over.
+  var MIDNIGHT_CHECK_MS = 60000;
   setInterval(function(){
     var now = currentISO();
     if (now !== todayISO){ todayISO = now; renderAll(); }
-  }, 60000);
+  }, MIDNIGHT_CHECK_MS);
 
 
   
 
   
   
-  var MAX_CHIPS = 5;
-
   var CIBC_FEE_BP = 250;          // CIBC's published conversion markup
   var BASIS_POINTS = 10000n;
   var RATE_PLACES = 6;
@@ -2263,7 +2261,6 @@ window.PLANNER_DATA = {};
   var BUDGET_KEY = "sept-planner.budget.v1";
   
   var DEFAULT_LIMIT_MINOR = 50000;
-  var OLD_LIMIT_MINOR = 100000;   // what it was, for the move below
 
   var budget = load(BUDGET_KEY, {
     limitMinor: DEFAULT_LIMIT_MINOR,
@@ -2272,14 +2269,6 @@ window.PLANNER_DATA = {};
   });
 
   
-  var BUDGET_MOVED_KEY = "sept-planner.budget.moved.v1";
-  if (!load(BUDGET_MOVED_KEY, false)){
-    if (budget.limitMinor === OLD_LIMIT_MINOR){
-      budget.limitMinor = DEFAULT_LIMIT_MINOR;
-      save(BUDGET_KEY, budget);
-    }
-    save(BUDGET_MOVED_KEY, true);
-  }
 
   function spentMinor(){
     return budget.spends.reduce(function(sum, s){ return sum + s.pence; }, 0);
@@ -2365,7 +2354,7 @@ window.PLANNER_DATA = {};
       try {
         chipCad = " · " + cad(cadForPence(Math.abs(left), rates.cad, rates.gbp));
       } catch (err) { chipCad = ""; }
-      chip.textContent = (left < 0 ? "over " : "") + gbp(left) + chipCad;
+      chip.textContent = gbp(left) + chipCad;        // gbp() says "over" itself when it's negative
       chip.classList.toggle("over", left < 0);
     }
 
@@ -2390,7 +2379,7 @@ window.PLANNER_DATA = {};
 
     
     var on = ($("budDate").value || "").trim() || currentISO();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(on)){
+    if (!ISO_DAY.test(on)){
       budMsg("That date is not readable. Use the picker.", true);
       return;
     }
@@ -2464,12 +2453,20 @@ window.PLANNER_DATA = {};
 
   
   var SLOT_KEY = "sept-planner.hours.v1";
-  var hours = load(SLOT_KEY, { from: "09:00", to: "17:00", minutes: 60 });
+  var DEFAULT_HOURS = { from: "09:00", to: "17:00", minutes: 60 };
+  // Hours the finder can use: two readable times, the second after the first, and a length in minutes. The time
+  // boxes can be emptied, so the form's values go through this as well as what was stored.
+  function usableHours(h){
+    return !!h && HHMM.test(h.from) && HHMM.test(h.to) && toMin(h.to) > toMin(h.from)
+        && typeof h.minutes === "number" && h.minutes > 0;
+  }
+  var hours = load(SLOT_KEY, null);
+  if (!usableHours(hours)) hours = DEFAULT_HOURS;
 
   function freeSlots(date, window){
     var start = toMin(window.from), end = toMin(window.to);
     var step = window.minutes;
-    if (!(step > 0) || start === null || end === null) return [];
+    if (!(step > 0) || isNaN(start) || isNaN(end)) return [];
 
     // Today has a past to exclude; every other day compares against -1,
     // which no slot start can be at or below.
@@ -2478,13 +2475,8 @@ window.PLANNER_DATA = {};
       earliest = nowMinutes();
     }
 
-    var busy = dayEvents(date).filter(function(e){ return !e.tbc; })
-      .map(function(e){
-        var from = toMin(e.time);
-        var to = e.end ? toMin(e.end) : (from === null ? null : from + 60);
-        return [from, to];
-      })
-      .filter(function(pair){ return pair[0] !== null && pair[1] !== null; });
+    var busy = dayEvents(date).filter(function(e){ return !e.tbc; }).map(eventSpan)
+      .filter(function(pair){ return !isNaN(pair[0]) && !isNaN(pair[1]); });
 
     var out = [], cursor = start;
     while (cursor + step <= end){
@@ -2499,11 +2491,6 @@ window.PLANNER_DATA = {};
     return out;
   }
 
-  function hhmm(minutes){
-    return String(Math.floor(minutes / 60)).padStart(2, "0") + ":" +
-           String(minutes % 60).padStart(2, "0");
-  }
-
   function renderSlots(){
     var date = selected || currentISO();
     var slots = freeSlots(date, hours);
@@ -2513,7 +2500,7 @@ window.PLANNER_DATA = {};
     $("slotGrid").innerHTML = slots.map(function(s){
       return '<span class="slot' + (s.free ? "" : " taken") + '" title="' +
              (s.free ? "free" : "already booked") + '">' +
-             hhmm(s.start) + "</span>";
+             fromMin(s.start) + "</span>";
     }).join("") || '<span class="hint">Nothing fits those hours.</span>';
 
     $("slotNote").textContent =
@@ -2532,10 +2519,9 @@ window.PLANNER_DATA = {};
 
   $("slotForm").addEventListener("submit", function(ev){
     ev.preventDefault();
-    var from = $("slotFrom").value, to = $("slotTo").value;
-    if (toMin(from) === null || toMin(to) === null) return;
-    if (toMin(to) <= toMin(from)) return;       // the browser allows it; we do not
-    hours = { from: from, to: to, minutes: Number($("slotLen").value) };
+    var next = { from: $("slotFrom").value, to: $("slotTo").value, minutes: Number($("slotLen").value) };
+    if (!usableHours(next)) return;             // an emptied or backwards time: the browser allows it; we do not
+    hours = next;
     save(SLOT_KEY, hours);
     renderSlots();
   });
@@ -2614,7 +2600,7 @@ window.PLANNER_DATA = {};
     if (Object.prototype.toString.call(raw) !== "[object Object]") return out;
     GRADE_COURSES.forEach(function(c){
       var list = raw[c.code];
-      if (Object.prototype.toString.call(list) !== "[object Array]") return;
+      if (!Array.isArray(list)) return;
       list.forEach(function(g){
         if (!g || typeof g.id !== "string" || typeof g.name !== "string") return;
         var mark = +g.mark;
@@ -2631,7 +2617,7 @@ window.PLANNER_DATA = {};
   
   function usableWithdrawn(raw){
     var out = [];
-    if (Object.prototype.toString.call(raw) !== "[object Array]") return out;
+    if (!Array.isArray(raw)) return out;
     var known = {};
     GRADE_COURSES.forEach(function(c){ known[c.code] = true; });
     raw.forEach(function(code){
@@ -2781,7 +2767,7 @@ window.PLANNER_DATA = {};
         bandFor(gradeStanding(grades[c.code]).mark).gpa));
     });
     if (!points.length){
-      $("gOverall").textContent = "every course withdrawn";
+      $("gOverall").textContent = GRADE_COURSES.length ? "every course withdrawn" : "no courses";
       return;
     }
     var total = 0;

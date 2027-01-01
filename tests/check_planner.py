@@ -5,6 +5,7 @@
 It opens index.html from disk, so it needs no server and no network. Each page opens at a fixed moment, its clock
 paused there, with the device set to a zone other than Boston's. Exits 1 on any failed check.
 """
+import datetime as dt
 import json
 import pathlib
 import re
@@ -15,6 +16,7 @@ from playwright.sync_api import sync_playwright
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ROOT / "index.html"
+CLOCK_LEAD_IN = dt.timedelta(minutes=1)
 results = []
 
 
@@ -54,19 +56,26 @@ CONTRAST = r"""
 """
 
 
-def open_page(browser, instant, zone, viewport=(1280, 900), store=None):
+def open_page(browser, instant, zone, viewport=(1280, 900), store=None, init=None):
     """A page at a fixed moment (the clock paused there), the device in zone, with localStorage seeded on the first
-    load only, so a reload finds what the page itself saved. Returns (context, page, errors)."""
+    load only, so a reload finds what the page itself saved, and init run before the page's own script on every
+    load. Returns (context, page, errors)."""
     ctx = browser.new_context(viewport={"width": viewport[0], "height": viewport[1]}, timezone_id=zone)
     if store:
         sets = "".join("localStorage.setItem(%s, %s);" % (json.dumps(k), json.dumps(json.dumps(v))) for k, v in store.items())
         ctx.add_init_script("if (!sessionStorage.getItem('seeded')) { %s sessionStorage.setItem('seeded', '1'); }" % sets)
+    if init:
+        ctx.add_init_script(init)
     page = ctx.new_page()
     errors = []
     page.on("console", lambda m: errors.append(m.text) if m.type == "error" else None)
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.clock.install(time=instant)
-    page.clock.pause_at(instant)
+    # install() starts the clock running, so pausing at the very instant it was installed at races the real time in
+    # between ("Cannot fast-forward to the past"). Installed a minute early, it is paused at the moment itself,
+    # before the page loads and sets any timer.
+    at = dt.datetime.fromisoformat(instant)
+    page.clock.install(time=at - CLOCK_LEAD_IN)
+    page.clock.pause_at(at)
     page.goto(PAGE.as_uri())
     page.wait_for_timeout(100)
     return ctx, page, errors
@@ -78,6 +87,166 @@ def events_of(page):
 
 TODAY = "[document.getElementById('monthLabel').textContent.trim(), (document.querySelector('.day.today .n') || {}).textContent]"
 COUNTDOWN = "[cdNum.textContent, cdLabel.textContent, cdSub.textContent, cdBar.style.width, cdOpen.hidden]"
+# markup in a field that ends up in a class name; the page's CSP blocks the image, and the error runs the handler
+HOSTILE = 'x"><img src=x onerror="window.__pwned=1">'
+
+
+def check_untrusted(browser, errors):
+    """What comes from storage, a backup or a sync link is data, never markup, and a malformed row is left out
+    rather than stopping the page from drawing."""
+    day = [{"id": "ok", "time": "10:00", "end": "11:00", "title": "Kept", "type": "class", "tz": "EST", "done": False},
+           {"id": "painted", "time": "12:00", "end": "13:00", "title": "Painted", "type": "event", "color": HOSTILE,
+            "tz": "EST", "done": False},
+           {"id": "typed", "time": "13:00", "end": "14:00", "title": "Typed", "type": HOSTILE, "tz": "EST", "done": False},
+           {"id": "no-time", "title": "No time", "type": "event"}, {"id": "odd-end", "time": "15:00", "end": 16},
+           None, "junk"]
+    store = {"sept-planner.events.v1": {"2026-12-17": day, "2026-12-18": "not a list"}, "sept-planner.est.v1": True,
+             "sept-planner.countdown.v1": {"from": "2026-12-10", "to": "2026-12-24"},
+             "sept-planner.todos.v1": [None, 5, {"id": "t", "text": "Kept to-do", "done": False}],
+             "sept-planner.daytodos.v1": {"2026-12-17": [None, {"id": "d", "text": "Kept day task", "done": False}]}}
+    ctx, page, errs = open_page(browser, "2026-12-17T17:00:00Z", "Europe/London", store=store)
+    page.click("#todayBtn")
+    page.keyboard.press("c")                   # the countdown's boxes draw each event's colour too
+    page.wait_for_timeout(150)
+    ran = page.evaluate("[!!window.__pwned, document.querySelectorAll('img').length]")
+    check("a colour or type that carries markup stays inside its class name: nothing injected, nothing run (the "
+          "month, the day's list and timeline, the countdown's boxes)", ran == [False, 0], ran)
+    shown = page.evaluate("""[[...document.querySelectorAll('.day.today .chip .x')].map(x => x.textContent),
+        [...document.querySelectorAll('#todoList .txt')].map(x => x.textContent),
+        [...document.querySelectorAll('#dtList .txt')].map(x => x.textContent)]""")
+    check("malformed rows in storage are left out, not fatal: the day's good events, the to-do and the day's task "
+          "still show, with no error", shown == [["Kept", "Painted", "Typed"], ["Kept to-do"], ["Kept day task"]]
+          and not errs, (shown, errs[:2]))
+    errors += errs; ctx.close()
+
+
+def import_backup(page, backup):
+    """Imports backup through the page's own file picker, accepting its confirm."""
+    page.once("dialog", lambda d: d.accept())
+    page.set_input_files("#importFile", files=[{"name": "backup.json", "mimeType": "application/json",
+                                               "buffer": json.dumps(backup).encode()}])
+    page.wait_for_timeout(300)
+
+
+def check_import(browser, errors):
+    ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London")
+    import_backup(page, {"app": "september-planner", "version": 1, "exportedAt": 20261217,
+                         "events": {"2026-12-17": [{"id": "e", "time": "10:00", "end": "11:00", "title": "Imported event",
+                                                    "type": "class", "tz": "EST", "done": False}, None]},
+                         "todos": [{"id": "t", "text": "Imported to-do", "done": False}, "junk"]})
+    got = [page.text_content("#dataMsg"), page.evaluate("[...document.querySelectorAll('.day.today .chip .x')].map(x => x.textContent)")]
+    check("a backup with a malformed row and a numeric date imports its good rows and says how many",
+          got == ["Imported 2 items.", ["Imported event"]] and not errs, (got, errs[:2]))
+    errors += errs; ctx.close()
+
+
+TAKEN = "[...document.querySelectorAll('#slotGrid .slot.taken')].map(s => s.textContent.trim())"
+
+
+def check_slots(browser, errors):
+    """Free slots are redrawn whenever the events change, and an event lasts as long as it does on the timeline."""
+    ctx, page, errs = open_page(browser, "2026-12-17T14:00:00Z", "Asia/Tokyo")      # 09:00 in Boston
+    import_backup(page, {"app": "september-planner", "version": 1, "exportedAt": "2026-12-17T14:00:00.000Z",
+                         "events": {"2026-12-17": [{"id": "m", "time": "15:00", "title": "Five-a-side", "type": "match",
+                                                    "tz": "EST", "done": False}]}})
+    after_import = page.evaluate(TAKEN)
+    page.click("#todayBtn")
+    page.fill("#evTime", "11:00"); page.fill("#evEnd", "12:00"); page.fill("#evTitle", "Seminar"); page.click("#evSubmit")
+    page.wait_for_timeout(100)
+    after_add = page.evaluate(TAKEN)
+    check("the free slots are redrawn after an import, where a match with no end blocks 15:00 and 16:00 as on the "
+          "timeline, and after an event is added", (after_import, after_add) == (["15:00", "16:00"], ["11:00", "15:00", "16:00"]),
+          (after_import, after_add))
+    page.fill("#slotFrom", ""); page.click("#slotForm button[type=submit]")
+    kept = [page.evaluate("localStorage.getItem('sept-planner.hours.v1')"), page.text_content("#slotNote")]
+    check("Set hours with a time emptied changes nothing", kept[0] is None and "between 09:00 and 17:00" in kept[1], kept)
+    errors += errs; ctx.close()
+
+
+def check_budget_over(browser, errors):
+    budget = {"limitMinor": 1000, "rates": {"cad": "1.6064", "gbp": "0.85815", "on": "2026-09-11"},
+              "spends": [{"id": "s", "on": "2026-12-17", "loggedOn": "2026-12-17", "what": "Boots", "pence": 1500}]}
+    ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London", store={"sept-planner.budget.v1": budget})
+    left, chip = page.text_content("#budLeft"), page.text_content("#budChip")
+    check("over budget, the top bar's chip says so once, as the budget card does",
+          left == "£5.00 over" and chip.startswith("£5.00 over · CA$") and chip.count("over") == 1, (left, chip))
+    errors += errs; ctx.close()
+
+
+def check_export(browser, errors):
+    """A backup holds what the planner holds, in the shape Almanac reads, named for Boston's date."""
+    ev = {"id": "e", "time": "10:00", "end": "11:00", "title": "Lecture", "type": "class", "tz": "EST", "done": False}
+    store = {"sept-planner.events.v1": {"2026-12-18": [ev]}, "sept-planner.est.v1": True,
+             "sept-planner.todos.v1": [{"id": "t", "text": "Read", "done": True}],
+             "sept-planner.daytodos.v1": {"2026-12-18": [{"id": "d", "text": "Print notes", "done": False}]}}
+    ctx, page, errs = open_page(browser, "2026-12-18T03:30:00Z", "Europe/London", store=store)   # 22:30 on the 17th
+    with page.expect_download() as got:
+        page.click("#exportBtn")
+    backup = json.loads(pathlib.Path(got.value.path()).read_text(encoding="utf-8"))
+    want = {"app": "september-planner", "version": 1, "exportedAt": "2026-12-18T03:30:00.000Z", "reminderEmail": "",
+            "reminderLeadMinutes": 30, "events": store["sept-planner.events.v1"],
+            "dayTodos": store["sept-planner.daytodos.v1"], "todos": store["sept-planner.todos.v1"]}
+    check("Export backup writes every event and to-do, with the reminder settings, to planner-backup-<Boston's date>.json",
+          backup == want and list(backup) == list(want) and got.value.suggested_filename == "planner-backup-2026-12-17.json",
+          (got.value.suggested_filename, backup))
+    errors += errs; ctx.close()
+
+
+# A browser notification that only records itself, with permission already given
+NOTIFY = """window.__shown = [];
+window.Notification = function(title, opts){ window.__shown.push([title, opts.body]); };
+Notification.permission = "granted";
+Notification.requestPermission = function(){ return Promise.resolve("granted"); };"""
+
+
+def check_notifications(browser, errors):
+    """With reminders on, an event starting within 30 minutes is announced once, and not again after a reload."""
+    day = [{"id": "a", "time": "15:00", "end": "16:00", "title": "Seminar", "type": "class", "tz": "EST", "done": False},
+           {"id": "b", "time": "15:10", "end": "15:40", "title": "Crossed out", "type": "event", "tz": "EST", "done": True},
+           {"id": "c", "time": "15:20", "end": "16:00", "title": "Later", "type": "event", "tz": "EST", "done": False}]
+    store = {"sept-planner.events.v1": {"2026-12-17": day}, "sept-planner.est.v1": True, "sept-planner.notify.v1": {"on": True}}
+    ctx, page, errs = open_page(browser, "2026-12-17T19:45:00Z", "Asia/Tokyo", store=store, init=NOTIFY)   # 14:45 EST
+    first = page.evaluate("window.__shown")
+    page.reload(); page.wait_for_timeout(100)
+    again = page.evaluate("window.__shown")
+    check("with reminders on, the 15:00 seminar is announced at 14:45 (not the crossed-out one, nor the 15:20), and "
+          "not again after a reload", first == [["Seminar", "In 15 minutes · 3:00 PM – 4:00 PM EST"]] and again == [],
+          (first, again))
+    errors += errs; ctx.close()
+
+
+def check_no_courses(browser, errors):
+    ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London")
+    overall = page.text_content("#gOverall").strip()
+    check("with no courses, the grades card says so rather than 'every course withdrawn'", overall == "no courses", overall)
+    errors += errs; ctx.close()
+
+
+def check_sync_link(browser, errors):
+    """The sync link is the only key to a synced planner, so its id comes from the browser's CSPRNG. Nothing leaves
+    the machine: every request to the sync database is answered here."""
+    ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London")
+    calls = []
+
+    def answer(route):
+        calls.append(route.request.method)
+        if route.request.resource_type == "eventsource":
+            route.fulfill(status=204)          # no stream: the listener closes without retrying
+        else:
+            route.fulfill(status=200, content_type="application/json", body="null")
+    ctx.route(re.compile(r"^https?://"), answer)
+    page.evaluate("Math.random = () => 0.5")   # with the clock paused as well, an id made from the two would repeat
+    page.click("#syncBtn")
+    first = page.input_value("#syncLink")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#syncBtn")
+    page.wait_for_timeout(100)
+    second = page.input_value("#syncLink")
+    ids = [(re.search(r"[?&]sync=([A-Za-z0-9]+)$", u) or [None, ""])[1] for u in (first, second)]
+    check("each new sync link gets a fresh 128-bit id from crypto.getRandomValues, even with Math.random and the clock "
+          "fixed", ids[0] != ids[1] and all(re.fullmatch(r"[0-9a-f]{32}", i) for i in ids) and "PUT" in calls,
+          (ids, calls))
+    errors += errs; ctx.close()
 
 
 def main():
@@ -184,6 +353,15 @@ def main():
         ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London", store={"sept-planner.countdown.v1": {"from": "2026-12-20", "to": "2026-12-10"}})
         check("a stored countdown that ends before it starts reads as none", page.evaluate("cdLabel.textContent") == "no date set")
         errors += errs; ctx.close()
+
+        check_untrusted(browser, errors)
+        check_import(browser, errors)
+        check_sync_link(browser, errors)
+        check_slots(browser, errors)
+        check_budget_over(browser, errors)
+        check_no_courses(browser, errors)
+        check_export(browser, errors)
+        check_notifications(browser, errors)
 
         check("no errors in the console, on any of those pages", not errors, errors[:3])
 

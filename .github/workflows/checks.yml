@@ -4,19 +4,25 @@ on:
   push:
   pull_request:
 
+# The job only reads the repository.
+permissions:
+  contents: read
+
 jobs:
   planner:
     # Pinned, not ubuntu-latest, so the runner image can't change under the job.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install playwright
       - run: python -m playwright install --with-deps chromium
       # Exits 1 on any failed check: blank on Boston's today, Today, adding an event, logging a purchase, the Eastern clock,
-      # moving GMT/BST events to Eastern, reminders, the countdown, contrast, the layout at mid widths, no vh, no email, no errors.
+      # moving GMT/BST events to Eastern, reminders, the countdown, contrast, the layout at mid widths, no vh, no email, untrusted rows
+      # and backups, the sync link's id, free slots in step, the budget chip, no courses, the backup, reminders,
+      # no errors.
       - name: Browser checks
         run: python tests/check_planner.py
