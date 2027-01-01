@@ -1871,6 +1871,13 @@ window.PLANNER_DATA = {};
   function syncUrl(id){
     return location.origin + location.pathname + "?sync=" + id;
   }
+  // The id is the only key to a synced planner: whoever has the link reads and writes it. So it is 128 bits from the
+  // browser's CSPRNG, as hex, not uid(), which is Math.random and the clock.
+  function newSyncId(){
+    var bytes = crypto.getRandomValues(new Uint8Array(16)), id = "";
+    for (var i = 0; i < bytes.length; i++) id += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+    return id;
+  }
 
   var applyingRemote = false;   // true while writing remote data in, so save()'s hook can't loop
   var pushTimer = null;
@@ -1950,7 +1957,7 @@ window.PLANNER_DATA = {};
     if (syncId && !window.confirm(
         "Start a new sync link? Devices still on the old one will stop " +
         "receiving updates until you open the new link on them too.")) return;
-    syncId = uid();
+    syncId = newSyncId();
     save(SYNC_ID_KEY, syncId);
     history.replaceState(null, "", syncUrl(syncId));
     refreshSyncUi();

@@ -137,6 +137,33 @@ def check_import(browser, errors):
     errors += errs; ctx.close()
 
 
+def check_sync_link(browser, errors):
+    """The sync link is the only key to a synced planner, so its id comes from the browser's CSPRNG. Nothing leaves
+    the machine: every request to the sync database is answered here."""
+    ctx, page, errs = open_page(browser, "2026-12-17T15:00:00Z", "Europe/London")
+    calls = []
+
+    def answer(route):
+        calls.append(route.request.method)
+        if route.request.resource_type == "eventsource":
+            route.fulfill(status=204)          # no stream: the listener closes without retrying
+        else:
+            route.fulfill(status=200, content_type="application/json", body="null")
+    ctx.route(re.compile(r"^https?://"), answer)
+    page.evaluate("Math.random = () => 0.5")   # with the clock paused as well, an id made from the two would repeat
+    page.click("#syncBtn")
+    first = page.input_value("#syncLink")
+    page.once("dialog", lambda d: d.accept())
+    page.click("#syncBtn")
+    page.wait_for_timeout(100)
+    second = page.input_value("#syncLink")
+    ids = [(re.search(r"[?&]sync=([A-Za-z0-9]+)$", u) or [None, ""])[1] for u in (first, second)]
+    check("each new sync link gets a fresh 128-bit id from crypto.getRandomValues, even with Math.random and the clock "
+          "fixed", ids[0] != ids[1] and all(re.fullmatch(r"[0-9a-f]{32}", i) for i in ids) and "PUT" in calls,
+          (ids, calls))
+    errors += errs; ctx.close()
+
+
 def main():
     source = PAGE.read_text(encoding="utf-8")
     emails = re.findall(r"[\w.+-]+@[\w-]+\.[\w.-]+", source)
@@ -244,6 +271,7 @@ def main():
 
         check_untrusted(browser, errors)
         check_import(browser, errors)
+        check_sync_link(browser, errors)
 
         check("no errors in the console, on any of those pages", not errors, errors[:3])
 
